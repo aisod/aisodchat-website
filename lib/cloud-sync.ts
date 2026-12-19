@@ -7,6 +7,7 @@ import type {
   ChatThread,
   DocumentItem,
   MemoryItem,
+  ProjectFile,
   ProjectItem,
 } from "./types";
 
@@ -47,6 +48,81 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   return res.blob();
 }
 
+/** Deterministic storage path for a message's selected generated/edited/upscaled image. */
+export function resolveImageStoragePath(uid: string, m: ChatMessage): string | undefined {
+  const img = m.imageGeneration;
+  if (!img) return undefined;
+  if (img.storagePath) return img.storagePath;
+  if (img.variants?.length) {
+    const idx = img.selected ?? 0;
+    const v = img.variants[idx] ?? img.variants[0];
+    if (v?.storagePath) return v.storagePath;
+    if (v?.dataUrl?.startsWith("data:")) return `${uid}/${m.id}-v${idx}.${extFromDataUrl(v.dataUrl)}`;
+  }
+  if (img.dataUrl?.startsWith("data:")) return `${uid}/${m.id}.${extFromDataUrl(img.dataUrl)}`;
+  return undefined;
+}
+
+/** Collect every storage path owned by a thread's images and image attachments. */
+export function collectThreadImagePaths(uid: string, thread: ChatThread): string[] {
+  const paths = new Set<string>();
+  for (const m of thread.messages) {
+    const img = m.imageGeneration;
+    if (img?.storagePath) paths.add(img.storagePath);
+    if (img?.variants?.length) {
+      img.variants.forEach((v, i) => {
+        if (v.storagePath) paths.add(v.storagePath);
+        else if (v.dataUrl?.startsWith("data:")) paths.add(`${uid}/${m.id}-v${i}.${extFromDataUrl(v.dataUrl)}`);
+      });
+    } else if (img?.dataUrl?.startsWith("data:")) {
+      paths.add(`${uid}/${m.id}.${extFromDataUrl(img.dataUrl)}`);
+    }
+    for (const a of m.attachments || []) {
+      if (a.storagePath) paths.add(a.storagePath);
+      else if (a.dataUrl?.startsWith("data:")) paths.add(`${uid}/${m.id}-${a.id}.${extFromDataUrl(a.dataUrl)}`);
+    }
+  }
+  return [...paths].filter((p) => p.startsWith(`${uid}/`) && !p.includes(".."));
+}
+
+/** Remove storage objects in the user's folder (best-effort, chunked by 100). */
+export async function deleteStorageFiles(paths: string[]): Promise<void> {
+  const unique = [...new Set(paths)].filter(Boolean);
+  if (unique.length === 0) return;
+  for (let i = 0; i < unique.length; i += 100) {
+    const batch = unique.slice(i, i + 100);
+    await supabase().storage.from(BUCKET).remove(batch).catch(() => {});
+    for (const p of batch) uploaded.delete(p);
+  }
+}
+
+function projectFilesPath(uid: string, projectId: string) {
+  return `${uid}/projects/${projectId}.json`;
+}
+
+async function loadProjectFiles(uid: string, projects: ProjectItem[]): Promise<ProjectItem[]> {
+  if (projects.length === 0) return projects;
+  const { data: listed, error } = await supabase().storage.from(BUCKET).list(`${uid}/projects`, { limit: 200 });
+  if (error || !listed?.length) return projects;
+  const available = new Set(listed.map((f) => f.name));
+  const results = await Promise.all(
+    projects.map(async (p) => {
+      const filename = `${p.id}.json`;
+      if (!available.has(filename)) return p;
+      const { data } = await supabase().storage.from(BUCKET).download(projectFilesPath(uid, p.id));
+      if (!data) return p;
+      try {
+        const parsed = JSON.parse(await data.text()) as { files?: ProjectFile[] };
+        const files = Array.isArray(parsed.files) ? parsed.files : [];
+        return files.length ? { ...p, files } : p;
+      } catch {
+        return p;
+      }
+    })
+  );
+  return results;
+}
+
 // ---------- Row mapping ----------
 
 interface PendingUpload {
@@ -59,7 +135,16 @@ function cloudMessages(uid: string, messages: ChatMessage[], uploads: PendingUpl
   return messages.map((m) => {
     let out: ChatMessage = m;
     const img = m.imageGeneration;
-    if (img?.dataUrl) {
+    if (img?.variants?.length) {
+      const variants = img.variants.map((v, i) => {
+        if (!v.dataUrl) return v;
+        const path = v.storagePath || (v.dataUrl.startsWith("data:") ? `${uid}/${m.id}-v${i}.${extFromDataUrl(v.dataUrl)}` : undefined);
+        if (v.dataUrl.startsWith("data:") && path) uploads.push({ path, dataUrl: v.dataUrl });
+        return { storagePath: path };
+      });
+      const chosen = variants[img.selected ?? 0] ?? variants[0];
+      out = { ...out, imageGeneration: { ...img, variants, dataUrl: undefined, storagePath: chosen?.storagePath ?? img.storagePath } };
+    } else if (img?.dataUrl) {
       const path = img.storagePath || (img.dataUrl.startsWith("data:") ? `${uid}/${m.id}.${extFromDataUrl(img.dataUrl)}` : undefined);
       if (img.dataUrl.startsWith("data:") && path) uploads.push({ path, dataUrl: img.dataUrl });
       out = { ...out, imageGeneration: { ...img, dataUrl: undefined, storagePath: path } };
@@ -131,6 +216,7 @@ async function signImages(threads: ChatThread[]): Promise<ChatThread[]> {
   for (const t of threads)
     for (const m of t.messages) {
       if (m.imageGeneration?.storagePath) paths.add(m.imageGeneration.storagePath);
+      for (const v of m.imageGeneration?.variants || []) if (v.storagePath) paths.add(v.storagePath);
       for (const a of m.attachments || []) if (a.storagePath) paths.add(a.storagePath);
     }
   if (paths.size === 0) return threads;
@@ -146,6 +232,14 @@ async function signImages(threads: ChatThread[]): Promise<ChatThread[]> {
       let out = m;
       const p = m.imageGeneration?.storagePath;
       if (p && urls.get(p)) out = { ...out, imageGeneration: { ...m.imageGeneration!, dataUrl: urls.get(p) } };
+      if (out.imageGeneration?.variants?.length)
+        out = {
+          ...out,
+          imageGeneration: {
+            ...out.imageGeneration,
+            variants: out.imageGeneration.variants.map((v) => (v.storagePath && urls.get(v.storagePath) ? { ...v, dataUrl: urls.get(v.storagePath) } : v)),
+          },
+        };
       if (m.attachments?.some((a) => a.storagePath))
         out = {
           ...out,
@@ -195,7 +289,7 @@ export async function loadCloud(uid: string): Promise<CloudLoadResult> {
     versions: r.versions || [],
     chatId: r.chat_id ?? undefined,
   }));
-  const projects: ProjectItem[] = (pr.data || []).map((r) => ({
+  const rawProjects: ProjectItem[] = (pr.data || []).map((r) => ({
     id: r.id,
     name: r.name,
     description: r.description,
@@ -203,6 +297,7 @@ export async function loadCloud(uid: string): Promise<CloudLoadResult> {
     defaultModel: r.default_model,
     updatedAt: new Date(r.updated_at as string).toLocaleDateString(),
   }));
+  const projects = await loadProjectFiles(uid, rawProjects);
   const memories: MemoryItem[] = (me.data || []).map((r) => ({
     id: r.id,
     text: r.text,
@@ -248,7 +343,17 @@ export async function loadThread(uid: string, id: string): Promise<ChatThread | 
 // ---------- Save (diff-based) ----------
 
 const synced = new Map<string, Map<string, string>>(); // `${uid}:${table}` -> id -> row hash
+const projectFilesSynced = new Map<string, Map<string, string>>(); // uid -> projectId -> files JSON hash
 const uploaded = new Set<string>();
+
+function filesMap(uid: string) {
+  let m = projectFilesSynced.get(uid);
+  if (!m) {
+    m = new Map();
+    projectFilesSynced.set(uid, m);
+  }
+  return m;
+}
 
 function tableMap(uid: string, table: Table) {
   const key = `${uid}:${table}`;
@@ -270,16 +375,23 @@ function primeSynced(uid: string, data: Pick<CloudData, Table>) {
     primeOne(uid, "threads", t.id, JSON.stringify(row));
     for (const m of row.messages as ChatMessage[]) {
       if (m.imageGeneration?.storagePath) uploaded.add(m.imageGeneration.storagePath);
+      for (const v of m.imageGeneration?.variants || []) if (v.storagePath) uploaded.add(v.storagePath);
       for (const a of m.attachments || []) if (a.storagePath) uploaded.add(a.storagePath);
     }
   }
   for (const d of data.documents) primeOne(uid, "documents", d.id, JSON.stringify(documentRow(uid, d)));
-  for (const p of data.projects) primeOne(uid, "projects", p.id, JSON.stringify(projectRow(uid, p)));
+  const fm = filesMap(uid);
+  for (const p of data.projects) {
+    primeOne(uid, "projects", p.id, JSON.stringify(projectRow(uid, p)));
+    if (p.files?.length) fm.set(p.id, JSON.stringify(p.files));
+    else fm.delete(p.id);
+  }
   for (const m of data.memories) primeOne(uid, "memories", m.id, JSON.stringify(memoryRow(uid, m)));
 }
 
 export function resetSyncState() {
   synced.clear();
+  projectFilesSynced.clear();
   uploaded.clear();
 }
 
@@ -341,6 +453,7 @@ export function syncToCloud(uid: string, data: Pick<CloudData, Table>): Promise<
     );
     await syncTable(uid, "documents", data.documents.map((d) => documentRow(uid, d)));
     await syncTable(uid, "projects", data.projects.map((p) => projectRow(uid, p)));
+    await syncProjectFiles(uid, data.projects);
     await syncTable(uid, "memories", data.memories.map((m) => memoryRow(uid, m)));
   };
 
@@ -359,6 +472,41 @@ export function syncToCloud(uid: string, data: Pick<CloudData, Table>): Promise<
   };
   running = run(job);
   return running;
+}
+
+async function syncProjectFiles(uid: string, projects: ProjectItem[]) {
+  const prev = filesMap(uid);
+  const currentIds = new Set(projects.map((p) => p.id));
+  const toRemove: string[] = [];
+
+  for (const id of [...prev.keys()]) {
+    if (!currentIds.has(id)) {
+      toRemove.push(projectFilesPath(uid, id));
+      prev.delete(id);
+    }
+  }
+
+  for (const p of projects) {
+    const files = p.files ?? [];
+    const hash = files.length ? JSON.stringify(files) : "";
+    const prevHash = prev.get(p.id) ?? "";
+    if (hash === prevHash) continue;
+    if (!hash) {
+      toRemove.push(projectFilesPath(uid, p.id));
+      prev.delete(p.id);
+    } else {
+      const payload = new Blob([JSON.stringify({ files })], { type: "application/json" });
+      const { error } = await supabase()
+        .storage.from(BUCKET)
+        .upload(projectFilesPath(uid, p.id), payload, { upsert: true, contentType: "application/json" });
+      if (error) throw error;
+      prev.set(p.id, hash);
+    }
+  }
+
+  if (toRemove.length) {
+    await supabase().storage.from(BUCKET).remove(toRemove).catch(() => {});
+  }
 }
 
 let settingsTimer: ReturnType<typeof setTimeout> | null = null;

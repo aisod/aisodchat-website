@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { accountFromRequest } from "@/lib/supabase-server";
+import { checkUsage } from "@/lib/usage";
+import { reportFailure } from "@/lib/monitoring";
 import type { VoicePresetId } from "@/lib/types";
 
 const VENICE_TTS_URL = "https://api.venice.ai/api/v1/audio/speech";
@@ -30,6 +33,10 @@ function cleanForHumanSpeech(raw: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  const account = await accountFromRequest(req);
+  if (!account) {
+    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+  }
   const apiKey = process.env.VENICE_API_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json(
@@ -43,6 +50,9 @@ export async function POST(req: NextRequest) {
   if (!cleaned) {
     return NextResponse.json({ error: "Empty text" }, { status: 400 });
   }
+
+  const blocked = await checkUsage(account, "voice");
+  if (blocked) return blocked;
 
   const voice = PRESET_TO_VOICE[body.preset ?? "nova"] ?? "ara";
   const speed = Math.min(1.3, Math.max(0.8, Number(body.speed ?? 1.0)));
@@ -64,10 +74,10 @@ export async function POST(req: NextRequest) {
     });
 
     if (!upstream.ok) {
-      const errText = await upstream.text().catch(() => upstream.statusText);
+      await reportFailure("venice", "tts", undefined, upstream.status);
       return NextResponse.json(
-        { error: `TTS error (${upstream.status}): ${errText.slice(0, 200)}` },
-        { status: upstream.status }
+        { error: "Voice playback is unavailable. Please try again." },
+        { status: 502 }
       );
     }
 
@@ -80,7 +90,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    await reportFailure("venice", "tts", err);
+    return NextResponse.json({ error: "Voice playback failed." }, { status: 502 });
   }
 }

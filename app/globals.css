@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --bg-canvas: #ffffff;
   --bg-sidebar: #f6f8fb;
   --bg-elevated: #ffffff;
@@ -20,23 +21,6 @@
   --shadow-popover: 0 16px 40px -10px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
-[data-theme="dark"] {
-  --bg-canvas: #0b0f17;
-  --bg-sidebar: #0e131e;
-  --bg-elevated: #121826;
-  --bg-subtle: #161e2e;
-  --bg-hover: #1c263a;
-  --bg-active: rgba(0, 102, 255, 0.16);
-  --border-hairline: #1f293c;
-  --border-strong: #2d3b54;
-  --ink-primary: #f1f5f9;
-  --ink-secondary: #cbd5e1;
-  --ink-muted: #94a3b8;
-  --ink-faint: #64748b;
-  --shadow-composer: 0 10px 30px -8px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-popover: 0 20px 48px -12px rgba(0, 0, 0, 0.65), 0 2px 8px rgba(0, 0, 0, 0.4);
-}
-
 @theme inline {
   --color-background: var(--bg-canvas);
   --color-foreground: var(--ink-primary);
@@ -52,6 +36,137 @@ body {
   background: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-geist-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* The app fills the visible area, including when the on-screen keyboard opens. */
+:root {
+  --screen-height: 100dvh;
+  --screen-top: 0px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-screen {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+
+.workspace,
+.screen-overlay {
+  position: fixed;
+  inset: var(--screen-top) 0 auto;
+  height: var(--screen-height);
+}
+
+.screen-overlay:not(.safe-screen) {
+  padding: calc(var(--safe-top) + var(--gutter, 1rem)) calc(var(--safe-right) + var(--gutter, 1rem))
+    calc(var(--safe-bottom) + var(--gutter, 1rem)) calc(var(--safe-left) + var(--gutter, 1rem));
+  overscroll-behavior: contain;
+}
+
+@media (width < 48rem) {
+  .settings-overlay {
+    --gutter: 0px;
+  }
+}
+
+/* A 16px editing size avoids automatic zoom on focus in mobile Safari. */
+@media (pointer: coarse), (width < 48rem) {
+  :is(input:not([inputmode="numeric"]), textarea, select, [contenteditable="true"]) {
+    font-size: 16px;
+  }
+
+  button, a {
+    touch-action: manipulation;
+  }
+}
+
+.menu-backdrop {
+  display: none;
+}
+
+@media (width < 64rem), (height < 48rem) {
+  .menu-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    background: rgb(15 23 42 / 22%);
+  }
+
+  .model-menu, .composer-menu {
+    position: fixed;
+    inset: auto calc(var(--safe-right) + 0.75rem) auto calc(var(--safe-left) + 0.75rem);
+    width: auto;
+    max-width: 24rem;
+    max-height: calc(var(--screen-height) - var(--safe-top) - var(--safe-bottom) - 5rem);
+    margin: 0 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .model-menu {
+    top: calc(var(--screen-top) + var(--safe-top) + 3.5rem);
+  }
+
+  .composer-menu {
+    top: calc(var(--screen-top) + var(--screen-height) - var(--safe-bottom) - 0.75rem);
+    translate: 0 -100%;
+  }
+}
+
+@media (width < 40rem) {
+  .composer-tools button {
+    flex-shrink: 0;
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+
+  /* Put style next to the image mode chip so long presets never displace Send. */
+  .image-composer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .image-composer .composer-tools {
+    display: contents;
+  }
+  .image-mode-label, .image-style {
+    order: -1;
+  }
+  .image-style {
+    margin-left: auto;
+    max-width: calc(100% - 8.75rem);
+  }
+  .image-style > button:first-child {
+    min-height: 2.25rem;
+    height: 2.25rem;
+    padding-inline: 0.375rem;
+    gap: 0.25rem;
+  }
+}
+
+@media (height < 32rem) {
+  .chat-home {
+    padding-block: 0.5rem;
+  }
+  .direct-mode,
+  .chat-home > div > :first-child,
+  .chat-home h1,
+  .chat-home > p,
+  .conversation-footer > p {
+    display: none;
+  }
+  .quick-actions {
+    margin-top: 0.75rem;
+  }
+  .conversation-footer {
+    max-height: calc(var(--screen-height) - 6rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 /* Custom subtle scrollbars */
@@ -244,3 +359,35 @@ body {
 .doc-progress-sweep { animation: doc-progress-sweep 1.4s ease-in-out infinite; }
 @keyframes doc-pen { 0%,100% { transform: translate(0,0) rotate(-8deg) } 50% { transform: translate(3px,-2px) rotate(4deg) } }
 .doc-pen { animation: doc-pen 0.9s ease-in-out infinite; }
+
+/* Image generation placeholders: soft cyan/blue glow + Aisod dot lattice with a moving shine */
+.img-skeleton {
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 30% 30%, rgba(0, 212, 255, 0.2), transparent 55%),
+    radial-gradient(circle at 75% 72%, rgba(0, 102, 255, 0.2), transparent 55%),
+    var(--bg-subtle);
+  animation: img-skeleton-breathe 2.4s ease-in-out infinite;
+}
+.img-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(0, 102, 255, 0.4) 1px, transparent 1.3px);
+  background-size: 12px 12px;
+  -webkit-mask-image: linear-gradient(115deg, transparent 25%, #000 50%, transparent 75%);
+  mask-image: linear-gradient(115deg, transparent 25%, #000 50%, transparent 75%);
+  -webkit-mask-size: 250% 100%;
+  mask-size: 250% 100%;
+  animation: img-skeleton-sweep 2.2s linear infinite;
+  animation-delay: inherit;
+}
+@keyframes img-skeleton-sweep {
+  0% { -webkit-mask-position: 120% 0; mask-position: 120% 0; }
+  100% { -webkit-mask-position: -120% 0; mask-position: -120% 0; }
+}
+@keyframes img-skeleton-breathe {
+  0%, 100% { filter: saturate(1); }
+  50% { filter: saturate(1.35) brightness(1.03); }
+}

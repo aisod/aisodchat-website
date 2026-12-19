@@ -4,24 +4,42 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { AuthScreen } from "./AuthScreen";
 import { Sidebar } from "./Sidebar";
 import { ModelSwitcher } from "./ModelSwitcher";
+import { ImageViewer } from "./ImageViewer";
 import { ChatArea } from "./ChatArea";
 import { DocumentCanvas } from "./DocumentCanvas";
 import { SettingsModal, type NotificationState } from "./SettingsModal";
+import { ShareModal, type ThreadShareRecord } from "./ShareModal";
 import type { Session } from "@supabase/supabase-js";
-import { accessToken, supabase } from "@/lib/supabase-client";
-import { loadCloud, loadThread, resetSyncState, saveProfile, syncToCloud } from "@/lib/cloud-sync";
+import { accessToken, authJsonHeaders, supabase } from "@/lib/supabase-client";
+import { reportBrowserError } from "@/lib/browser-errors";
+import {
+  collectThreadImagePaths,
+  deleteStorageFiles,
+  loadCloud,
+  loadThread,
+  resetSyncState,
+  resolveImageStoragePath,
+  saveProfile,
+  syncToCloud,
+} from "@/lib/cloud-sync";
+import type { SharedMessage } from "@/lib/share";
 import {
   DocumentsLibraryView,
+  ImagesView,
   ProjectsView,
   SearchModal,
 } from "./SecondaryViews";
 import {
-  CheckIcon,
+  CloseIcon,
   DownloadIcon,
   ShareIcon,
+  DocumentIcon,
   SidebarToggleIcon,
 } from "./Icons";
 import {
+  DEFAULT_IMAGE_OPTIONS,
+  type ImageAspectRatio,
+  type ImageOptions,
   type ActiveNavView,
   type AppSettings,
   type AttachmentItem,
@@ -194,6 +212,7 @@ export function AisodWorkspace() {
   const [settings, setSettings] = useState<AppSettings>(() => ({
     ...DEFAULT_SETTINGS,
     ...readStored<Partial<AppSettings>>(STORAGE_KEYS.settings, {}),
+    appearance: "light",
   }));
   const [threads, setThreads] = useState<ChatThread[]>(() =>
     readUserData<ChatThread[]>(user?.email, "threads", INITIAL_THREADS)
@@ -213,6 +232,9 @@ export function AisodWorkspace() {
   const [activeNav, setActiveNav] = useState<ActiveNavView>("chat");
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [openDocumentId, setOpenDocumentId] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<{ threadId: string; messageId: string; edit?: boolean } | null>(null);
+  const viewerThread = viewer && threads.find((t) => t.id === viewer.threadId);
+  const viewerImage = viewerThread?.messages.find((m) => m.id === viewer?.messageId)?.imageGeneration;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [modelId, setModelId] = useState<ModelId>(() => settings.defaultModel);
@@ -222,6 +244,7 @@ export function AisodWorkspace() {
   const [thinkEnabled, setThinkEnabled] = useState(true);
   const [webEnabled, setWebEnabled] = useState(false);
   const [imageMode, setImageMode] = useState(false);
+  const [imageOptions, setImageOptions] = useState<ImageOptions>(DEFAULT_IMAGE_OPTIONS);
   const [temporaryChat, setTemporaryChat] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
 
@@ -231,15 +254,37 @@ export function AisodWorkspace() {
   >("listening");
   const [voiceInterimText, setVoiceInterimText] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [billingReturn] = useState(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("billing") === "return");
+  const [settingsOpen, setSettingsOpen] = useState(billingReturn);
+  useEffect(() => {
+    if (billingReturn) window.history.replaceState(window.history.state, "", "/");
+  }, [billingReturn]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [sharedCopied, setSharedCopied] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareCreating, setShareCreating] = useState(false);
+  const [shareDeleting, setShareDeleting] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [sharesByThread, setSharesByThread] = useState<Record<string, ThreadShareRecord>>(() =>
+    readStored<Record<string, ThreadShareRecord>>("aisodchat_shares_v1", {})
+  );
+  const [pendingDelete, setPendingDelete] = useState<{
+    thread: ChatThread;
+    index: number;
+    wasActive: boolean;
+  } | null>(null);
+  const pendingDeleteRef = useRef<{
+    thread: ChatThread;
+    index: number;
+    wasActive: boolean;
+  } | null>(null);
+  const pendingDeleteTimerRef = useRef<number | null>(null);
   const [uid, setUid] = useState<string | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>("off");
   const [syncError, setSyncError] = useState<string | null>(null);
   const [notifState, setNotifState] = useState<NotificationState>(initialNotificationState);
   const userRef = useRef(user);
+  const appliedUidRef = useRef<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   // The reply currently being generated (only one at a time)
@@ -302,7 +347,29 @@ export function AisodWorkspace() {
   useEffect(() => {
     if (!hydrated || !userEmail) return;
     // Private chats are never written to disk
-    let saved = threads.filter((t) => !t.isTemporary);
+    // Unselected image variations are big; keep them in the cloud only, not in ~5 MB browser storage
+    let saved = threads
+      .filter((t) => !t.isTemporary)
+      .map((t) =>
+        t.messages.some((m) => m.imageGeneration?.variants?.length)
+          ? {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.imageGeneration?.variants?.length
+                  ? {
+                      ...m,
+                      imageGeneration: {
+                        ...m.imageGeneration,
+                        variants: m.imageGeneration.variants.map((v, i) =>
+                          i === (m.imageGeneration!.selected ?? 0) ? v : { ...v, dataUrl: undefined }
+                        ),
+                      },
+                    }
+                  : m
+              ),
+            }
+          : t
+      );
     const key = userKey(userEmail, "threads");
     const stripImages = (t: ChatThread): ChatThread => ({
       ...t,
@@ -310,7 +377,11 @@ export function AisodWorkspace() {
         ...m,
         attachments: m.attachments?.map((a) => ({ ...a, dataUrl: undefined })),
         imageGeneration: m.imageGeneration
-          ? { ...m.imageGeneration, dataUrl: undefined }
+          ? {
+              ...m.imageGeneration,
+              dataUrl: undefined,
+              variants: m.imageGeneration.variants?.map((v) => ({ ...v, dataUrl: undefined })),
+            }
           : undefined,
       })),
     });
@@ -360,6 +431,15 @@ export function AisodWorkspace() {
   }, [hydrated, memories, userEmail]);
 
   useEffect(() => {
+    if (!hydrated) return;
+    try {
+      localStorage.setItem("aisodchat_shares_v1", JSON.stringify(sharesByThread));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [hydrated, sharesByThread]);
+
+  useEffect(() => {
     userRef.current = user;
   }, [user]);
 
@@ -371,6 +451,7 @@ export function AisodWorkspace() {
       if (cancelled) return;
       if (!session) {
         resetSyncState();
+        appliedUidRef.current = null;
         userRef.current = null;
         setUser(null);
         setUid(null);
@@ -380,7 +461,10 @@ export function AisodWorkspace() {
       const u = session.user;
       const email = (u.email || "").toLowerCase();
       const prev = userRef.current;
-      if (prev && prev.id === u.id) return; // token refresh: nothing changed
+      // Token refresh for the session we already set up: nothing changed.
+      // (A user restored from the local cache still needs the cloud connection below.)
+      if (prev && prev.id === u.id && appliedUidRef.current === u.id) return;
+      appliedUidRef.current = u.id;
       if (!prev || prev.email.toLowerCase() !== email) {
         // Show this account's cached data instantly; the cloud copy loads right after
         setThreads(readUserData(email, "threads", INITIAL_THREADS));
@@ -398,7 +482,6 @@ export function AisodWorkspace() {
         name,
         email,
         initials: getInitials(name),
-        plan: "Pro",
         provider: u.app_metadata?.provider === "google" ? "google" : "email",
       };
       userRef.current = profile;
@@ -422,6 +505,7 @@ export function AisodWorkspace() {
   const pullCloud = async (userId: string, first: boolean) => {
     const res = await loadCloud(userId);
     if (!res.ok) {
+      reportBrowserError("sync");
       setCloudStatus(res.reason);
       return;
     }
@@ -434,7 +518,7 @@ export function AisodWorkspace() {
     );
     setProjects((local) => mergeById(d.projects, local, hadSynced));
     setMemories((local) => mergeById(d.memories, local, hadSynced));
-    if (first && d.settings) setSettings((s) => ({ ...s, ...d.settings }));
+    if (first && d.settings) setSettings((s) => ({ ...s, ...d.settings, appearance: "light" }));
     setCloudStatus("on");
     if (first) {
       // Opened from a notification: jump to that chat
@@ -464,14 +548,25 @@ export function AisodWorkspace() {
   }, [threads, documents, projects, memories]);
 
   const flushSync = React.useCallback(() => {
-    if (!uid) return Promise.resolve();
-    return syncToCloud(uid, syncDataRef.current)
+    if (!uid) return Promise.resolve(false);
+    // Keep a pending-undo deleted thread alive in the cloud until the undo window expires
+    const pending = pendingDeleteRef.current?.thread;
+    const data =
+      pending && !pending.isTemporary && !syncDataRef.current.threads.some((t) => t.id === pending.id)
+        ? { ...syncDataRef.current, threads: [...syncDataRef.current.threads, pending] }
+        : syncDataRef.current;
+    return syncToCloud(uid, data)
       .then(() => {
         localStorage.setItem(`aisodchat_cloud_synced:${uid}`, "1");
         localStorage.setItem(`aisodchat_cloud_last:${uid}`, String(nowMs()));
         setSyncError(null);
+        return true;
       })
-      .catch((err: { message?: string }) => setSyncError(err?.message || "sync failed"));
+      .catch((err: { message?: string }) => {
+        reportBrowserError("sync", err);
+        setSyncError(err?.message || "sync failed");
+        return false;
+      });
   }, [uid]);
 
   useEffect(() => {
@@ -521,21 +616,32 @@ export function AisodWorkspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, [searchOpen]);
 
-  // Apply Light / Dark / System theme cleanly
+  // iOS resizes only the visual viewport when the keyboard opens.
   useEffect(() => {
-    const root = window.document.documentElement;
-    const apply = () => {
-      const dark =
-        settings.appearance === "dark" ||
-        (settings.appearance === "system" &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-      root.setAttribute("data-theme", dark ? "dark" : "light");
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const style = document.documentElement.style;
+    const syncViewport = () => {
+      // Leave pinch zoom and panning to the browser.
+      if (viewport.scale !== 1) return;
+      style.setProperty("--screen-height", `${viewport.height}px`);
+      style.setProperty("--screen-top", `${viewport.offsetTop}px`);
     };
-    apply();
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [settings.appearance]);
+    syncViewport();
+    viewport.addEventListener("resize", syncViewport);
+    viewport.addEventListener("scroll", syncViewport);
+    return () => {
+      viewport.removeEventListener("resize", syncViewport);
+      viewport.removeEventListener("scroll", syncViewport);
+      style.removeProperty("--screen-height");
+      style.removeProperty("--screen-top");
+    };
+  }, []);
+
+  // Always keep the light theme
+  useEffect(() => {
+    window.document.documentElement.setAttribute("data-theme", "light");
+  }, []);
 
   // Global keyboard shortcuts (Cmd/Ctrl+K Search, Cmd/Ctrl+B Sidebar)
   useEffect(() => {
@@ -1046,7 +1152,7 @@ export function AisodWorkspace() {
     try {
       const res = await fetch("/api/tts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authJsonHeaders(),
         signal: controller.signal,
         body: JSON.stringify({
           text: clean,
@@ -1055,6 +1161,13 @@ export function AisodWorkspace() {
         }),
       });
 
+      if ((res.status === 429 || res.status === 503) && voiceActiveRef.current && !controller.signal.aborted) {
+        setVoiceError((await res.json()).error);
+        voiceMutedRef.current = true;
+        stopRecognition();
+        setVoiceStatus("muted");
+        return;
+      }
       if (!res.ok || !voiceActiveRef.current || controller.signal.aborted) {
         throw new Error("TTS unavailable");
       }
@@ -1118,12 +1231,39 @@ export function AisodWorkspace() {
     }
   };
 
+  const generateAiTitle = async (
+    threadId: string,
+    placeholderTitle: string,
+    userText: string,
+    assistantText: string
+  ) => {
+    try {
+      const res = await fetch("/api/title", {
+        method: "POST",
+        headers: await authJsonHeaders(),
+        body: JSON.stringify({ user: userText, assistant: assistantText }),
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as { title?: string };
+      const clean = json.title?.trim();
+      if (!clean) return;
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === threadId && t.title === placeholderTitle ? { ...t, title: clean } : t
+        )
+      );
+    } catch {
+      // Keep the fallback title quietly
+    }
+  };
+
   const streamAssistantTurn = async (
     threadId: string,
     promptText: string,
     attachments: AttachmentItem[],
     history: Array<{ role: "user" | "assistant"; content: string }> = [],
     options?: {
+      modelId?: ModelId;
       forceImageMode?: boolean;
       lastImageDataUrl?: string;
       lastImagePrompt?: string;
@@ -1131,8 +1271,10 @@ export function AisodWorkspace() {
       project?: ProjectItem | null;
       isPrivate?: boolean;
       combinedTurn?: boolean;
+      titleForFirstTurn?: string;
     }
   ) => {
+    const turnModel = options?.modelId ?? modelId;
     const assistantMsgId = "m-ai-" + nowMs();
     const attachedImage = attachments.find((a) => a.dataUrl);
     const initialAssistant: ChatMessage = {
@@ -1140,7 +1282,7 @@ export function AisodWorkspace() {
       role: "assistant",
       content: "",
       createdAt: "Just now",
-      modelId,
+      modelId: turnModel,
       reasoningEffort,
       thinkingSteps: [],
       isThinking: false,
@@ -1151,7 +1293,7 @@ export function AisodWorkspace() {
     setThreads((prev) =>
       prev.map((t) =>
         t.id === threadId
-          ? { ...t, modelId, messages: [...t.messages, initialAssistant] }
+          ? { ...t, modelId: turnModel, messages: [...t.messages, initialAssistant] }
           : t
       )
     );
@@ -1162,18 +1304,18 @@ export function AisodWorkspace() {
     const turn = { controller, threadId, assistantMsgId, hidden: document.visibilityState === "hidden" };
     activeTurnRef.current = turn;
     const canFinishInBackground = cloudStatus === "on" && !options?.isPrivate;
-    const notifyToken = canFinishInBackground ? await accessToken() : null;
+    let requestError: string | undefined;
     if (canFinishInBackground) void flushSync(); // make sure the user's message is in the cloud
 
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authJsonHeaders(),
         signal: controller.signal,
         body: JSON.stringify({
           prompt: promptText,
           history,
-          modelId,
+          modelId: turnModel,
           reasoningEffort,
           thinkEnabled,
           webEnabled,
@@ -1183,6 +1325,7 @@ export function AisodWorkspace() {
           attachedImageDataUrl: attachedImage?.dataUrl,
           lastImageDataUrl: options?.lastImageDataUrl,
           lastImagePrompt: options?.lastImagePrompt,
+          imageOptions,
           customInstructions: settings.customInstructions,
           attachments: attachments
             .filter((a) => !a.dataUrl)
@@ -1198,23 +1341,40 @@ export function AisodWorkspace() {
             : undefined,
           projectName: options?.project?.name,
           projectInstructions: options?.project?.instructions,
+          projectFiles: options?.project?.files?.map((f) => ({
+            name: f.name,
+            content: f.content,
+          })),
           memories: settings.crossChatMemory ? memories.map((m) => m.text) : [],
           memoryEnabled: settings.crossChatMemory,
           isPrivate: options?.isPrivate,
           language: settings.language,
           responseStyle: settings.responseStyle,
-          notify: notifyToken
-            ? { token: notifyToken, threadId, assistantMsgId, activeDocumentId: openDocument?.id }
+          notify: canFinishInBackground
+            ? { threadId, assistantMsgId, activeDocumentId: openDocument?.id }
             : undefined,
         }),
       });
 
+      if ([401, 429, 503].includes(res.status)) {
+        const data: { error?: string } = await res.json().catch(() => ({}));
+        requestError = data.error || "Please try again shortly.";
+        if (options?.voiceMode && voiceActiveRef.current) {
+          setVoiceError(requestError);
+          voiceMutedRef.current = true;
+          stopRecognition();
+          setVoiceStatus("muted");
+        }
+        throw new Error(requestError);
+      }
       if (!res.ok || !res.body) throw new Error(`Request failed (${res.status})`);
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
       let spokenAccumulator = "";
       let generatedImageInTurn = false;
+      let generatedImagePrompt = "";
+      let imageError = "";
 
       while (true) {
         const { done, value } = await reader.read();
@@ -1236,6 +1396,12 @@ export function AisodWorkspace() {
             model?: string;
             prompt?: string;
             dataUrl?: string;
+            dataUrls?: string[];
+            notice?: string;
+            count?: number;
+            aspectRatio?: ImageAspectRatio;
+            style?: string;
+            durationMs?: number;
             error?: string;
             update?: boolean;
             document?: { title: string; filename: string; content: string };
@@ -1298,7 +1464,15 @@ export function AisodWorkspace() {
                                 status: "generating",
                                 prompt: evt.prompt ?? promptText,
                                 mode: evt.mode ?? "generate",
-                                model: evt.model ?? "qwen-image-3",
+                                model:
+                                  evt.model ??
+                                  (turnModel === "aisod-3a-uncensored"
+                                    ? "seedream-v5-5"
+                                    : "flux-3-1-image"),
+                                count: evt.count ?? 1,
+                                aspectRatio: evt.aspectRatio,
+                                style: evt.style,
+                                startedAt: nowMs(),
                               },
                             }
                           : m
@@ -1309,6 +1483,7 @@ export function AisodWorkspace() {
             );
           } else if (evt.type === "image_done" && evt.dataUrl) {
             generatedImageInTurn = true;
+            generatedImagePrompt = evt.prompt ?? promptText;
             setThreads((prev) =>
               prev.map((t) =>
                 t.id === threadId
@@ -1324,8 +1499,21 @@ export function AisodWorkspace() {
                                 status: "done",
                                 prompt: evt.prompt ?? promptText,
                                 dataUrl: evt.dataUrl,
+                                notice: evt.notice,
+                                variants:
+                                  evt.dataUrls && evt.dataUrls.length > 1
+                                    ? evt.dataUrls.map((d) => ({ dataUrl: d }))
+                                    : undefined,
+                                selected: 0,
                                 mode: evt.mode ?? "generate",
-                                model: evt.model ?? "qwen-image-3",
+                                model:
+                                  evt.model ??
+                                  (turnModel === "aisod-3a-uncensored"
+                                    ? "seedream-v5-5"
+                                    : "flux-3-1-image"),
+                                aspectRatio: evt.aspectRatio,
+                                style: evt.style,
+                                durationMs: evt.durationMs,
                               },
                             }
                           : m
@@ -1335,6 +1523,7 @@ export function AisodWorkspace() {
               )
             );
           } else if (evt.type === "image_error") {
+            imageError = evt.error || "Image generation failed.";
             setThreads((prev) =>
               prev.map((t) =>
                 t.id === threadId
@@ -1380,6 +1569,9 @@ export function AisodWorkspace() {
                   : t
               )
             );
+          } else if (evt.type === "sources" && evt.webSources?.length) {
+            const sources = evt.webSources;
+            patchMsg((m) => ({ ...m, webSources: sources }));
           } else if (evt.type === "thinking_done") {
             setThreads((prev) =>
               prev.map((t) =>
@@ -1392,7 +1584,7 @@ export function AisodWorkspace() {
                               ...m,
                               isThinking: false,
                               thinkingDuration: evt.duration,
-                              webSources: evt.webSources,
+                              webSources: evt.webSources ?? m.webSources,
                             }
                           : m
                       ),
@@ -1408,7 +1600,7 @@ export function AisodWorkspace() {
                 : [{ id: "mem-" + nowMs(), text: fact, createdAt: new Date().toLocaleDateString() }, ...prev]
             );
           } else if (evt.type === "document" && evt.document && evt.update && openDocument) {
-            handleUpdateDocument(openDocument.id, evt.document.content, "Edited by " + modelId);
+            handleUpdateDocument(openDocument.id, evt.document.content, "Edited by " + turnModel);
             const updatedId = openDocument.id;
             setThreads((prev) =>
               prev.map((t) =>
@@ -1437,7 +1629,7 @@ export function AisodWorkspace() {
                 {
                   version: 1,
                   updatedAt: "Updated just now",
-                  note: "Generated by " + modelId,
+                  note: "Generated by " + turnModel,
                   content: evt.document.content,
                 },
               ],
@@ -1477,7 +1669,7 @@ export function AisodWorkspace() {
               )
             );
           } else if (evt.type === "done") {
-            notifyIfHidden(threadId, spokenAccumulator);
+            notifyIfHidden(threadId, imageError ? "The image request failed. Open the chat for details." : spokenAccumulator);
             setThreads((prev) =>
               prev.map((t) =>
                 t.id === threadId
@@ -1492,9 +1684,20 @@ export function AisodWorkspace() {
                   : t
               )
             );
+            if (
+              options?.titleForFirstTurn &&
+              (spokenAccumulator.trim() || generatedImagePrompt)
+            ) {
+              void generateAiTitle(
+                threadId,
+                options.titleForFirstTurn,
+                promptText,
+                spokenAccumulator.trim() || `Generated image: ${generatedImagePrompt}`
+              );
+            }
             if (options?.voiceMode && voiceActiveRef.current) {
               speakVoiceReply(
-                spokenAccumulator ||
+                imageError || spokenAccumulator ||
                   (generatedImageInTurn ? "Done, I put the image in the chat for you." : "")
               );
             }
@@ -1503,7 +1706,7 @@ export function AisodWorkspace() {
       }
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === "AbortError";
-      if (!aborted && notifyToken && turn.hidden) {
+      if (!aborted && !requestError && canFinishInBackground && turn.hidden) {
         // The phone suspended the app mid-reply; the server is finishing it in the background.
         void recoverFromCloud(threadId, assistantMsgId);
         return;
@@ -1559,13 +1762,13 @@ export function AisodWorkspace() {
                             ? {
                                 ...m.imageGeneration,
                                 status: "error",
-                                error: "Image generation stopped.",
+                                error: requestError ?? "Image generation stopped.",
                               }
                             : m.imageGeneration,
                         content:
                           m.imageGeneration
                             ? m.content
-                            : m.content ||
+                            : m.content || requestError ||
                               (aborted
                                 ? "Generation stopped. Send another prompt whenever you're ready."
                                 : "Something went wrong reaching Aisod. Check your connection and try again."),
@@ -1621,14 +1824,17 @@ export function AisodWorkspace() {
     };
 
     let targetThreadId = activeThreadId;
+    let firstTurnTitle: string | undefined;
 
     if (!targetThreadId) {
       targetThreadId = "chat-" + nowMs();
       const title =
         text.length > 36 ? text.slice(0, 36).trim() + "…" : text.trim();
+      const fallbackTitle = title || "New Conversation";
+      if (!temporaryChat) firstTurnTitle = fallbackTitle;
       const newThread: ChatThread = {
         id: targetThreadId,
-        title: title || "New Conversation",
+        title: fallbackTitle,
         group: "Today",
         updatedAt: "Just now",
         updatedAtMs: nowMs(),
@@ -1677,6 +1883,10 @@ export function AisodWorkspace() {
     const priorHistory =
       activeThread?.messages
         .map((m) => {
+          // A failed image request is a completed turn, not an instruction to retry.
+          if (m.imageGeneration?.status === "error") {
+            return { role: m.role, content: "The image request failed." };
+          }
           if (m.imageGeneration?.status === "done") {
             return {
               role: m.role,
@@ -1707,7 +1917,167 @@ export function AisodWorkspace() {
       project: currentProject,
       isPrivate: isPrivateView,
       combinedTurn,
+      titleForFirstTurn: firstTurnTitle,
     });
+  };
+
+  const handleUpscaleImage = async (
+    sourceMessageId: string,
+    imageSrc: string,
+    threadIdOverride?: string
+  ) => {
+    if (isGenerating) return;
+    const targetThreadId = threadIdOverride ?? activeThreadId;
+    if (!targetThreadId) return;
+    const targetThread = threads.find((t) => t.id === targetThreadId);
+    const sourceMsg = targetThread?.messages.find((m) => m.id === sourceMessageId);
+    const sourceImg = sourceMsg?.imageGeneration;
+
+    if (threadIdOverride) {
+      setActiveNav("chat");
+      setActiveThreadId(threadIdOverride);
+      setOpenDocumentId(null);
+    }
+
+    const assistantMsgId = "m-ai-" + nowMs();
+    const prompt = sourceImg?.prompt || "Upscaled image";
+    const loadingMsg: ChatMessage = {
+      id: assistantMsgId,
+      role: "assistant",
+      content: "",
+      createdAt: "Just now",
+      modelId,
+      isStreaming: true,
+      feedback: null,
+      imageGeneration: {
+        status: "generating",
+        mode: "upscale",
+        prompt,
+        aspectRatio: sourceImg?.aspectRatio,
+        style: sourceImg?.style,
+        count: 1,
+        startedAt: nowMs(),
+      },
+    };
+
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === targetThreadId
+          ? {
+              ...t,
+              updatedAt: "Just now",
+              updatedAtMs: nowMs(),
+              messages: [...t.messages, loadingMsg],
+            }
+          : t
+      )
+    );
+
+    setIsGenerating(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const res = await fetch("/api/upscale", {
+        method: "POST",
+        headers: await authJsonHeaders(),
+        signal: controller.signal,
+        body: JSON.stringify({ image: imageSrc }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        path?: string;
+        url?: string;
+        durationMs?: number;
+        error?: string;
+      };
+      if (!res.ok || !json.url || !json.path) {
+        throw new Error(json.error || `Upscale failed (${res.status})`);
+      }
+
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === targetThreadId
+            ? {
+                ...t,
+                messages: t.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        isStreaming: false,
+                        imageGeneration: {
+                          status: "done",
+                          mode: "upscale",
+                          prompt,
+                          dataUrl: json.url,
+                          storagePath: json.path,
+                          aspectRatio: sourceImg?.aspectRatio,
+                          style: sourceImg?.style,
+                          durationMs: json.durationMs,
+                        },
+                      }
+                    : m
+                ),
+              }
+            : t
+        )
+      );
+    } catch (err) {
+      const aborted = err instanceof DOMException && err.name === "AbortError";
+      const message = aborted
+        ? "Upscale stopped."
+        : err instanceof Error
+        ? err.message
+        : "Upscale failed.";
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === targetThreadId
+            ? {
+                ...t,
+                messages: t.messages.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        isStreaming: false,
+                        imageGeneration: {
+                          status: "error",
+                          mode: "upscale",
+                          prompt,
+                          error: message,
+                        },
+                      }
+                    : m
+                ),
+              }
+            : t
+        )
+      );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setIsGenerating(false);
+      }
+    }
+  };
+
+  const handleSelectImageVariant = (messageId: string, index: number, threadId = activeThreadId) => {
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === threadId
+          ? {
+              ...t,
+              messages: t.messages.map((m) => {
+                const img = m.imageGeneration;
+                const v = img?.variants?.[index];
+                if (m.id !== messageId || !img || !v?.dataUrl) return m;
+                return {
+                  ...m,
+                  imageGeneration: { ...img, selected: index, dataUrl: v.dataUrl, storagePath: v.storagePath },
+                };
+              }),
+            }
+          : t
+      )
+    );
   };
 
   const handleStopGenerating = () => {
@@ -1719,10 +2089,28 @@ export function AisodWorkspace() {
     if (!activeThread || isGenerating) return;
     const idx = activeThread.messages.findIndex((m) => m.id === messageId);
     if (idx <= 0) return;
-    const prevUser = [...activeThread.messages.slice(0, idx)]
+    let prevUserIdx = -1;
+    for (let i = idx - 1; i >= 0; i--) {
+      if (activeThread.messages[i].role === "user") {
+        prevUserIdx = i;
+        break;
+      }
+    }
+    if (prevUserIdx < 0) return;
+    const prevUser = activeThread.messages[prevUserIdx];
+    const priorMessages = activeThread.messages.slice(0, prevUserIdx);
+    const prevImageMsg = [...priorMessages]
       .reverse()
-      .find((m) => m.role === "user");
-    if (!prevUser) return;
+      .find(
+        (m) =>
+          m.imageGeneration?.dataUrl ||
+          m.attachments?.some((a) => a.dataUrl)
+      );
+    const lastImageDataUrl =
+      prevImageMsg?.imageGeneration?.dataUrl ??
+      prevImageMsg?.attachments?.find((a) => a.dataUrl)?.dataUrl;
+    const lastImagePrompt = prevImageMsg?.imageGeneration?.prompt;
+    const targetMode = activeThread.messages[idx]?.imageGeneration?.mode;
 
     setThreads((prev) =>
       prev.map((t) =>
@@ -1731,8 +2119,7 @@ export function AisodWorkspace() {
           : t
       )
     );
-    const priorHistory = activeThread.messages
-      .slice(0, Math.max(0, idx - 1))
+    const priorHistory = priorMessages
       .filter((m) => m.content.trim().length > 0)
       .map((m) => ({ role: m.role, content: m.content }));
 
@@ -1741,7 +2128,14 @@ export function AisodWorkspace() {
       prevUser.content,
       prevUser.attachments ?? [],
       priorHistory,
-      { project: currentProject, isPrivate: isPrivateView }
+      {
+        project: currentProject,
+        isPrivate: isPrivateView,
+        // Redo a generated image as an image, not as a text reply
+        forceImageMode: targetMode === "generate",
+        lastImageDataUrl,
+        lastImagePrompt,
+      }
     );
   };
 
@@ -1781,22 +2175,175 @@ export function AisodWorkspace() {
     );
   };
 
-  const handleDeleteThread = (id: string) => {
-    setThreads((prev) => prev.filter((t) => t.id !== id));
-    if (activeThreadId === id) {
-      setActiveThreadId(null);
-      setOpenDocumentId(null);
+  const commitPendingDelete = () => {
+    if (pendingDeleteTimerRef.current) {
+      window.clearTimeout(pendingDeleteTimerRef.current);
+      pendingDeleteTimerRef.current = null;
+    }
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+
+    if (uid && !pending.thread.isTemporary) {
+      const deletedPaths = collectThreadImagePaths(uid, pending.thread);
+      if (deletedPaths.length > 0) {
+        // Never delete images still shared with another thread (e.g. a branched chat)
+        const keptPaths = new Set(
+          syncDataRef.current.threads
+            .filter((t) => t.id !== pending.thread.id)
+            .flatMap((t) => collectThreadImagePaths(uid, t))
+        );
+        const orphanPaths = deletedPaths.filter((p) => !keptPaths.has(p));
+        if (orphanPaths.length > 0) void deleteStorageFiles(orphanPaths);
+      }
+      if (cloudStatus === "on") void flushSync();
     }
   };
 
-  const handleShareChat = () => {
+  const handleDeleteThread = (id: string) => {
+    const idx = threads.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    // Finalize any earlier pending delete before starting a new undo window
+    commitPendingDelete();
+
+    const target = threads[idx];
+    const wasActive = activeThreadId === id;
+    setThreads((prev) => prev.filter((t) => t.id !== id));
+    if (wasActive) {
+      setActiveThreadId(null);
+      setOpenDocumentId(null);
+    }
+
+    const entry = { thread: target, index: idx, wasActive };
+    pendingDeleteRef.current = entry;
+    setPendingDelete(entry);
+    pendingDeleteTimerRef.current = window.setTimeout(() => {
+      commitPendingDelete();
+    }, 6000);
+  };
+
+  const handleUndoDelete = () => {
+    if (pendingDeleteTimerRef.current) {
+      window.clearTimeout(pendingDeleteTimerRef.current);
+      pendingDeleteTimerRef.current = null;
+    }
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+
+    setThreads((prev) => {
+      if (prev.some((t) => t.id === pending.thread.id)) return prev;
+      const next = [...prev];
+      next.splice(Math.min(pending.index, next.length), 0, pending.thread);
+      return next;
+    });
+    if (pending.wasActive) {
+      setActiveThreadId(pending.thread.id);
+      setActiveNav("chat");
+    }
+  };
+
+  const handleOpenShare = () => {
+    if (!activeThread) return;
+    setShareError(null);
+    setShareOpen(true);
+  };
+
+  const handleCopyShareText = () => {
     if (!activeThread) return;
     const text = activeThread.messages
       .map((m) => `${m.role === "user" ? "User" : "Aisod 3A"}:\n${m.content}`)
       .join("\n\n---\n\n");
-    navigator.clipboard?.writeText(text);
-    setSharedCopied(true);
-    setTimeout(() => setSharedCopied(false), 1800);
+    void navigator.clipboard?.writeText(text).catch(() => {});
+  };
+
+  const handleCreateShareLink = async () => {
+    if (!activeThread || shareCreating) return;
+    setShareCreating(true);
+    setShareError(null);
+    try {
+      const hasImages = activeThread.messages.some((m) => m.imageGeneration?.status === "done");
+      if (hasImages && cloudStatus === "on" && !activeThread.isTemporary) {
+        await flushSync();
+      }
+      const messages: SharedMessage[] = activeThread.messages
+        .filter((m) => m.content.trim() || m.imageGeneration?.status === "done")
+        .map((m) => {
+          const imgPath =
+            uid && m.imageGeneration?.status === "done"
+              ? resolveImageStoragePath(uid, m)
+              : undefined;
+          return {
+            role: m.role,
+            content: m.content,
+            attachments: m.attachments?.length ? m.attachments.map((a) => a.name) : undefined,
+            sources: m.webSources?.length ? m.webSources : undefined,
+            image: imgPath
+              ? {
+                  path: imgPath,
+                  prompt: m.imageGeneration!.prompt,
+                  aspectRatio: m.imageGeneration!.aspectRatio,
+                }
+              : undefined,
+          };
+        });
+
+      const res = await fetch("/api/share", {
+        method: "POST",
+        headers: await authJsonHeaders(),
+        body: JSON.stringify({ title: activeThread.title, messages }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { id?: string; error?: string };
+      if (!res.ok || !json.id) throw new Error(json.error || "Couldn't create share link.");
+
+      // Clean up previous snapshot for this thread if updating
+      const prevShare = sharesByThread[activeThread.id];
+      if (prevShare && prevShare.id !== json.id) {
+        void fetch(`/api/share/${encodeURIComponent(prevShare.id)}`, {
+          method: "DELETE",
+          headers: await authJsonHeaders(),
+        }).catch(() => {});
+      }
+
+      const url = `${window.location.origin}/share/${json.id}`;
+      const record: ThreadShareRecord = {
+        id: json.id,
+        url,
+        createdAt: new Date().toISOString(),
+      };
+      setSharesByThread((prev) => ({ ...prev, [activeThread.id]: record }));
+      void navigator.clipboard?.writeText(url).catch(() => {});
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : "Couldn't create share link.");
+    } finally {
+      setShareCreating(false);
+    }
+  };
+
+  const handleDeleteShareLink = async () => {
+    if (!activeThread || shareDeleting) return;
+    const existing = sharesByThread[activeThread.id];
+    if (!existing) return;
+    setShareDeleting(true);
+    setShareError(null);
+    try {
+      const res = await fetch(`/api/share/${encodeURIComponent(existing.id)}`, {
+        method: "DELETE",
+        headers: await authJsonHeaders(),
+      });
+      if (!res.ok) throw new Error("Couldn't remove the link.");
+      setSharesByThread((prev) => {
+        const next = { ...prev };
+        delete next[activeThread.id];
+        return next;
+      });
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : "Couldn't remove the link.");
+    } finally {
+      setShareDeleting(false);
+    }
   };
 
   const handleExportActiveChat = () => {
@@ -1949,7 +2496,7 @@ export function AisodWorkspace() {
   };
 
   return (
-    <div className="h-screen w-full flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <div className="workspace safe-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <LatestHandler fn={handleSendMessage} targetRef={handleSendMessageRef} />
       {/* Left Navigation Sidebar */}
       <Sidebar
@@ -1970,7 +2517,10 @@ export function AisodWorkspace() {
         onSelectThread={handleSelectThread}
         onDeleteThread={handleDeleteThread}
         onOpenSearch={() => setSearchOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setMobileSidebarOpen(false);
+          setSettingsOpen(true);
+        }}
         user={user}
       />
 
@@ -1978,7 +2528,7 @@ export function AisodWorkspace() {
       <div className="flex-1 min-w-0 flex h-full">
         {/* Left / Primary Pane */}
         <div
-          className={`flex flex-col min-w-0 h-full transition-all ${
+          className={`@container flex flex-col min-w-0 h-full transition-all ${
             openDocument && activeNav === "chat"
               ? "hidden lg:flex lg:w-[42%] shrink-0"
               : "flex-1"
@@ -1986,62 +2536,68 @@ export function AisodWorkspace() {
         >
           {/* Top Bar — seamless on New Chat, subtle hairline when viewing active thread */}
           <header
-            className={`h-14 px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 bg-[var(--bg-canvas)] ${
+            className={`min-h-14 py-2 px-2 @lg:px-5 flex flex-wrap items-center gap-x-1 gap-y-1.5 @lg:gap-x-2 shrink-0 bg-[var(--bg-canvas)] ${
               activeThread || activeNav !== "chat"
                 ? "border-b border-[var(--border-hairline)]/80"
                 : ""
             }`}
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMobileSidebarOpen(true)}
-                className="md:hidden p-1.5 rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                aria-label="Open menu"
-              >
-                <SidebarToggleIcon size={18} />
-              </button>
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="lg:hidden size-10 grid place-items-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              aria-label="Open menu"
+            >
+              <SidebarToggleIcon size={20} />
+            </button>
 
-              {activeNav === "chat" && currentProject && (
-                <button
-                  type="button"
-                  onClick={() => setActiveNav("projects")}
-                  title="Open project"
-                  className="h-7 px-2.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[#0066FF] truncate max-w-[180px] cursor-pointer"
-                >
-                  {currentProject.name}
-                </button>
-              )}
-              {activeNav === "chat" && activeThread?.isTemporary && (
-                <span className="h-7 px-2.5 rounded-full border border-[#0066FF]/35 bg-[var(--bg-active)] text-[#0066FF] text-[12.5px] font-medium flex items-center">
-                  Private · not saved
-                </span>
-              )}
-              {(activeThread || activeNav !== "chat") && (
-                <ModelSwitcher
-                  modelId={modelId}
-                  reasoningEffort={reasoningEffort}
-                  onChangeModel={(m) => setModelId(m)}
-                  onChangeReasoning={(r) => setReasoningEffort(r)}
-                />
-              )}
+            {activeNav === "chat" && (currentProject || activeThread?.isTemporary) && (
+              <div className="flex items-center min-w-0 gap-1.5 max-w-[40%] @max-lg:order-last @max-lg:basis-full @max-lg:max-w-full @max-lg:px-2">
+                {currentProject && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav("projects")}
+                    title="Open project"
+                    className="h-8 px-2.5 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[#0066FF] truncate max-w-[180px] cursor-pointer"
+                  >
+                    {currentProject.name}
+                  </button>
+                )}
+                {activeThread?.isTemporary && (
+                  <span className="shrink-0 h-8 px-2.5 rounded-full border border-[#0066FF]/35 bg-[var(--bg-active)] text-[#0066FF] text-[12.5px] font-medium flex items-center">
+                    Private · not saved
+                  </span>
+                )}
+              </div>
+            )}
+            <div className={activeThread || imageMode || activeNav !== "chat" ? "min-w-0 flex-1" : "min-w-0 flex-1 lg:hidden"}>
+              <ModelSwitcher
+                modelId={modelId}
+                reasoningEffort={reasoningEffort}
+                thinkEnabled={thinkEnabled}
+                onChangeModel={(m) => setModelId(m)}
+                onChangeReasoning={(r) => setReasoningEffort(r)}
+                onChangeThink={(v) => setThinkEnabled(v)}
+              />
             </div>
 
-            {/* Right Top Bar Actions — Clean Grok-style Private pill + Panel toggle */}
-            <div className="flex items-center gap-2">
-              {!activeThread ? (
+            {/* Chat actions */}
+            <div className="ml-auto flex items-center gap-1 @lg:gap-2 shrink-0">
+              {activeNav !== "chat" ? null : !activeThread ? (
                 <>
                   <button
                     type="button"
                     onClick={() => setTemporaryChat((t) => !t)}
                     title="Private chat (not saved to history)"
-                    className={`h-8 px-3 rounded-full border text-[13px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                    aria-pressed={temporaryChat}
+                    className={`h-9 px-2.5 @lg:h-8 @lg:px-3 rounded-full border text-[13px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
                       temporaryChat
                         ? "bg-[var(--bg-active)] border-[#0066FF]/35 text-[#0066FF]"
                         : "bg-[var(--bg-subtle)]/80 border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)]"
                     }`}
                   >
                     <svg
+                      className="max-[350px]:hidden"
                       width={14}
                       height={14}
                       viewBox="0 0 24 24"
@@ -2059,37 +2615,30 @@ export function AisodWorkspace() {
                     type="button"
                     onClick={handleCreateBlankDocument}
                     title="Open Document Canvas"
-                    className="w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] flex items-center justify-center transition-colors cursor-pointer"
+                    className="size-10 @lg:size-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] flex items-center justify-center transition-colors cursor-pointer"
                   >
-                    <SidebarToggleIcon size={16} />
+                    <DocumentIcon size={17} />
                   </button>
                 </>
               ) : (
                 <>
                   <button
                     type="button"
-                    onClick={handleShareChat}
-                    className="h-8 px-2.5 rounded-lg border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--ink-secondary)] flex items-center gap-1.5 transition-colors cursor-pointer"
+                    onClick={handleOpenShare}
+                    aria-label="Share chat"
+                    className="size-10 justify-center @lg:h-8 @lg:w-auto @lg:px-2.5 rounded-lg border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--ink-secondary)] flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    {sharedCopied ? (
-                      <>
-                        <CheckIcon size={13} className="text-emerald-600" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <ShareIcon size={13} />
-                        <span className="hidden sm:inline">Share</span>
-                      </>
-                    )}
+                    <ShareIcon size={16} />
+                    <span className="hidden @lg:inline">Share</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleExportActiveChat}
-                    className="h-8 px-2.5 rounded-lg border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--ink-secondary)] flex items-center gap-1.5 transition-colors cursor-pointer"
+                    aria-label="Export chat"
+                    className="size-10 justify-center @lg:h-8 @lg:w-auto @lg:px-2.5 rounded-lg border border-[var(--border-hairline)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--ink-secondary)] flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <DownloadIcon size={13} />
-                    <span className="hidden sm:inline">Export</span>
+                    <DownloadIcon size={16} />
+                    <span className="hidden @lg:inline">Export</span>
                   </button>
                 </>
               )}
@@ -2097,7 +2646,16 @@ export function AisodWorkspace() {
           </header>
 
           {/* View Switcher: Chat vs Documents Library vs Projects */}
-          {activeNav === "documents" ? (
+          {activeNav === "images" ? (
+            <ImagesView
+              threads={threads}
+              onViewImage={(threadId, messageId) => setViewer({ threadId, messageId })}
+              onCreateImage={() => {
+                handleNewChat();
+                setImageMode(true);
+              }}
+            />
+          ) : activeNav === "documents" ? (
             <DocumentsLibraryView
               documents={documents}
               onOpenDocument={handleOpenDocument}
@@ -2107,19 +2665,30 @@ export function AisodWorkspace() {
             <ProjectsView
               projects={projects}
               threads={threads}
-              onCreateProject={(name, desc, defModel) => {
+              onCreateProject={(draft) => {
                 setProjects((prev) => [
                   {
                     id: "proj-" + nowMs(),
-                    name,
+                    name: draft.name,
                     description:
-                      desc || "Custom project workspace powered by Aisod 3A.",
-                    instructions: desc,
-                    defaultModel: defModel,
+                      draft.description ||
+                      "Custom project workspace powered by Aisod 3A.",
+                    instructions: draft.instructions,
+                    defaultModel: draft.defaultModel,
                     updatedAt: "Just now",
+                    files: draft.files?.length ? draft.files : undefined,
                   },
                   ...prev,
                 ]);
+              }}
+              onUpdateProject={(updated) => {
+                setProjects((prev) =>
+                  prev.map((p) =>
+                    p.id === updated.id
+                      ? { ...updated, updatedAt: "Just now" }
+                      : p
+                  )
+                );
               }}
               onStartProjectChat={(proj) => {
                 discardPrivateThreads();
@@ -2147,6 +2716,16 @@ export function AisodWorkspace() {
               thinkEnabled={thinkEnabled}
               webEnabled={webEnabled}
               imageMode={imageMode}
+              imageOptions={imageOptions}
+              onChangeImageOptions={setImageOptions}
+              onSelectImageVariant={handleSelectImageVariant}
+              onViewImage={(messageId, edit) => {
+                if (activeThreadId) setViewer({ threadId: activeThreadId, messageId, edit });
+              }}
+              onUpscaleImage={(msgId, dataUrl) =>
+                void handleUpscaleImage(msgId, dataUrl)
+              }
+              userName={user?.name}
               voiceActive={voiceActive}
               voiceStatus={voiceStatus}
               voiceInterimText={voiceInterimText}
@@ -2195,15 +2774,59 @@ export function AisodWorkspace() {
         )}
       </div>
 
+      {viewer && viewerThread && viewerImage?.dataUrl && (
+        <ImageViewer
+          key={viewer.messageId + "-" + (viewerImage.selected ?? 0)}
+          image={viewerImage}
+          threadTitle={viewerThread.title}
+          modelId={activeNav === "images" ? viewerThread.modelId : modelId}
+          speechLang={speechLocale(settings.language)}
+          focusPrompt={viewer.edit}
+          busy={isGenerating}
+          onClose={() => setViewer(null)}
+          onOpenChat={activeNav === "images" ? () => handleSelectThread(viewer.threadId) : undefined}
+          onSelect={(index) => handleSelectImageVariant(viewer.messageId, index, viewer.threadId)}
+          onUpscale={(source) => void handleUpscaleImage(viewer.messageId, source, viewer.threadId)}
+          onSave={(dataUrl) => {
+            const copy: ChatMessage = {
+              id: "m-edit-" + nowMs(), role: "assistant", createdAt: "Just now", content: "",
+              imageGeneration: { status: "done", mode: "edit", model: "local", prompt: viewerImage.prompt, dataUrl },
+            };
+            setThreads((prev) => prev.map((t) => t.id === viewer.threadId
+              ? { ...t, updatedAt: "Just now", updatedAtMs: nowMs(), messages: [...t.messages, copy] } : t));
+          }}
+          onEdit={(prompt, source, selectedModel) => {
+            const storagePath = source === viewerImage.dataUrl
+              ? viewerImage.variants?.[viewerImage.selected ?? 0]?.storagePath ?? viewerImage.storagePath
+              : undefined;
+            const attachment: AttachmentItem = {
+              id: "att-edit-" + nowMs(), name: "image", size: "Image",
+              type: source.match(/^data:(image\/\w+)/)?.[1] ?? "image/png", dataUrl: source, storagePath,
+            };
+            const message: ChatMessage = {
+              id: "m-u-" + nowMs(), role: "user", createdAt: "Just now", content: prompt, attachments: [attachment],
+            };
+            if (activeNav === "images") handleSelectThread(viewer.threadId);
+            setModelId(selectedModel);
+            setThreads((prev) => prev.map((t) => t.id === viewer.threadId
+              ? { ...t, updatedAt: "Just now", updatedAtMs: nowMs(), messages: [...t.messages, message] } : t));
+            void streamAssistantTurn(viewer.threadId, prompt, [attachment], [], {
+              modelId: selectedModel, isPrivate: viewerThread.isTemporary,
+            });
+          }}
+        />
+      )}
+
       {/* Settings Modal */}
       <SettingsModal
         open={settingsOpen}
+        initialTab={billingReturn ? "account" : "models"}
         settings={settings}
         user={user}
         memories={memories}
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={(patch) => {
-          setSettings((prev) => ({ ...prev, ...patch }));
+          setSettings((prev) => ({ ...prev, ...patch, appearance: "light" }));
           if (patch.defaultModel) setModelId(patch.defaultModel);
           if (patch.defaultReasoning)
             setReasoningEffort(patch.defaultReasoning);
@@ -2213,6 +2836,13 @@ export function AisodWorkspace() {
         }
         onExportAllData={handleExportAllData}
         onClearAllChats={() => {
+          commitPendingDelete();
+          if (uid) {
+            const allPaths = threads
+              .filter((t) => !t.isTemporary)
+              .flatMap((t) => collectThreadImagePaths(uid, t));
+            if (allPaths.length > 0) void deleteStorageFiles(allPaths);
+          }
           setThreads([]);
           setActiveProjectId(null);
           setActiveThreadId(null);
@@ -2221,10 +2851,30 @@ export function AisodWorkspace() {
         onSignOut={async () => {
           stopVoiceSession();
           setSettingsOpen(false);
+          commitPendingDelete();
           discardPrivateThreads();
-          if (cloudStatus === "on") await flushSync();
+          const saved = cloudStatus === "on" && (await flushSync());
+          const signedOutEmail = user?.email;
+          const signedOutUid = uid;
           await supabase().auth.signOut();
           resetSyncState();
+          // Everything is safely in the cloud: don't leave this account's chats on a shared computer
+          if (saved && signedOutEmail) {
+            for (const k of Object.keys(localStorage)) {
+              if (
+                k.endsWith(`:${signedOutEmail}`) ||
+                (signedOutUid && k.endsWith(`:${signedOutUid}`)) ||
+                k === "aisodchat_user_v1" ||
+                k === "aisodchat_shares_v1"
+              )
+                localStorage.removeItem(k);
+            }
+            setThreads([]);
+            setDocuments([]);
+            setProjects([]);
+            setMemories([]);
+            setSharesByThread({});
+          }
           userRef.current = null;
           setUser(null);
           setUid(null);
@@ -2248,6 +2898,48 @@ export function AisodWorkspace() {
         onSelectThread={handleSelectThread}
         onOpenDocument={handleOpenDocument}
       />
+
+      {/* Share Chat Modal */}
+      <ShareModal
+        open={shareOpen}
+        thread={activeThread}
+        share={activeThread ? sharesByThread[activeThread.id] ?? null : null}
+        creating={shareCreating}
+        deleting={shareDeleting}
+        error={shareError}
+        onClose={() => setShareOpen(false)}
+        onCreateLink={() => void handleCreateShareLink()}
+        onDeleteLink={() => void handleDeleteShareLink()}
+        onCopyText={handleCopyShareText}
+      />
+
+      {/* Undo Delete Toast */}
+      {pendingDelete && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-[calc(var(--safe-bottom)+2rem)] w-max left-1/2 -translate-x-1/2 z-[70] flex items-center gap-3 pl-4 pr-2.5 py-2.5 rounded-2xl bg-[#0F172A] text-white shadow-[0_14px_40px_-10px_rgba(15,23,42,0.55)] border border-white/10 animate-fade-up max-w-[92vw]"
+        >
+          <span className="text-[13.5px] truncate max-w-[240px] sm:max-w-[340px]">
+            Deleted &ldquo;{pendingDelete.thread.title}&rdquo;
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            className="h-7 px-3 rounded-lg bg-[#0066FF] hover:bg-[#1a75ff] text-white text-[12.5px] font-semibold shrink-0 transition-colors cursor-pointer"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={commitPendingDelete}
+            aria-label="Dismiss"
+            className="p-1 rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <CloseIcon size={14} />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

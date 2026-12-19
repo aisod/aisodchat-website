@@ -12,7 +12,6 @@ const g = globalThis as unknown as { __aisodCancelledTurns?: Set<string> };
 export const cancelledTurns: Set<string> = (g.__aisodCancelledTurns ??= new Set<string>());
 
 export interface BackgroundNotify {
-  token: string;
   threadId: string;
   assistantMsgId: string;
   activeDocumentId?: string;
@@ -21,7 +20,7 @@ export interface BackgroundNotify {
 export interface TurnResult {
   text: string;
   document?: { title: string; filename: string; content: string; update: boolean };
-  image?: { dataUrl?: string; prompt: string; model?: string; mode?: string; error?: string };
+  image?: { dataUrl?: string; prompt: string; model?: string; mode?: string; notice?: string; error?: string };
   memories: string[];
 }
 
@@ -73,10 +72,10 @@ export async function finishInBackground(
         .upload(path, Buffer.from(m[2], "base64"), { contentType: m[1], upsert: true });
       msg.imageGeneration = error
         ? { status: "error", prompt: result.image.prompt, error: "Couldn't save the image." }
-        : { status: "done", prompt: result.image.prompt, model: result.image.model, mode: result.image.mode, storagePath: path };
+        : { status: "done", prompt: result.image.prompt, model: result.image.model, mode: result.image.mode, notice: result.image.notice, storagePath: path };
     }
   } else if (result.image?.error) {
-    msg.imageGeneration = { status: "error", prompt: result.image.prompt, error: result.image.error };
+    msg.imageGeneration = { status: "error", prompt: result.image.prompt, mode: result.image.mode, error: result.image.error };
   }
 
   if (result.document) {
@@ -130,6 +129,8 @@ export async function finishInBackground(
 
   const body = result.document
     ? `Your document “${result.document.title}” is ready.`
+    : result.image?.error
+    ? "The image request failed. Open the chat for details."
     : result.image?.dataUrl
     ? "Your image is ready."
     : result.text.replace(/[#*_`>|\-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 140) || "Your reply is ready.";

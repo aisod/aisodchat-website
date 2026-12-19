@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendResendEmail } from "@/lib/email";
+import { reportFailure } from "@/lib/monitoring";
 import {
   buildOtpEmail,
+  checkIpLimit,
   checkSendCooldown,
   createOtpChallenge,
   normalizeEmail,
@@ -23,6 +25,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
   }
 
+  const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+  const ipLimit = checkIpLimit(ip);
+  if (!ipLimit.ok) {
+    return NextResponse.json(
+      { error: `Too many sign-in codes requested. Try again in ${Math.ceil(ipLimit.retryAfterSec / 60)} min.` },
+      { status: 429 }
+    );
+  }
+
   const cooldown = checkSendCooldown(email);
   if (!cooldown.ok) {
     return NextResponse.json(
@@ -35,6 +46,7 @@ export async function POST(req: NextRequest) {
   try {
     challenge = createOtpChallenge(email);
   } catch (err) {
+    await reportFailure("auth", "challenge", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Authentication service is not configured." },
       { status: 500 }
@@ -44,7 +56,8 @@ export async function POST(req: NextRequest) {
   const { subject, text, html } = buildOtpEmail(email, challenge.code, process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin);
   const sent = await sendResendEmail({ to: email, subject, text, html });
   if (!sent.ok) {
-    return NextResponse.json({ error: sent.error || "Couldn't send the sign-in code." }, { status: 502 });
+    await reportFailure("auth", "delivery");
+    return NextResponse.json({ error: "Couldn't send the sign-in code. Try again shortly." }, { status: 502 });
   }
 
   recordSend(email);

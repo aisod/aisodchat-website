@@ -8,8 +8,10 @@ import { AISOD_MODELS, type ModelId, type ReasoningEffort } from "@/lib/types";
 interface ModelSwitcherProps {
   modelId: ModelId;
   reasoningEffort: ReasoningEffort;
+  thinkEnabled: boolean;
   onChangeModel: (modelId: ModelId) => void;
   onChangeReasoning: (effort: ReasoningEffort) => void;
+  onChangeThink: (enabled: boolean) => void;
   compact?: boolean;
   align?: "left" | "right";
   direction?: "down" | "up";
@@ -18,8 +20,10 @@ interface ModelSwitcherProps {
 export function ModelSwitcher({
   modelId,
   reasoningEffort,
+  thinkEnabled,
   onChangeModel,
   onChangeReasoning,
+  onChangeThink,
   compact = false,
   align = "left",
   direction = "down",
@@ -47,29 +51,36 @@ export function ModelSwitcher({
   const isUncensored = modelId === "aisod-3a-uncensored";
 
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative w-fit max-w-full">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={`rounded-full bg-transparent hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-1.5 font-medium text-[var(--ink-primary)] cursor-pointer whitespace-nowrap ${
-          compact ? "h-8 px-2.5 text-[13px]" : "h-9 px-3 text-[13.5px]"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className={`max-w-full rounded-full bg-transparent hover:bg-[var(--bg-hover)] transition-colors flex items-center gap-1.5 font-medium text-[var(--ink-primary)] cursor-pointer whitespace-nowrap ${
+          compact ? "h-8 px-2.5 text-[13px]" : "h-10 px-1 lg:h-9 lg:px-3 text-[13.5px]"
         }`}
       >
-        {!compact && <AisodLogo size={18} />}
-        <span>{isUncensored ? "3A Uncensored" : "Aisod 3A"}</span>
+        {!compact && <AisodLogo size={18} className="max-[350px]:hidden" />}
+        <span className="truncate">{isUncensored ? "3A Abliterated" : "Aisod 3A"}</span>
         <ChevronDownIcon
           size={13}
-          className={`text-[var(--ink-muted)] transition-transform ${
+          className={`shrink-0 text-[var(--ink-muted)] transition-transform ${
             open ? "rotate-180" : ""
           }`}
         />
       </button>
 
       {open && (
+        <button type="button" className="menu-backdrop" aria-label="Close model menu" onClick={() => setOpen(false)} />
+      )}
+      {open && (
         <div
-          className={`absolute ${align === "right" ? "right-0" : "left-0"} ${
+          role="dialog"
+          aria-label="Model and thinking"
+          className={`model-menu absolute ${align === "right" ? "right-0" : "left-0"} ${
             direction === "up" ? "bottom-full mb-2.5" : "mt-2"
-          } w-[340px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] p-3 z-40 animate-fade-up`}
+          } w-[340px] max-h-[calc(var(--screen-height)-5rem)] overflow-y-auto overscroll-contain max-w-[calc(100vw-2rem)] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] p-3 z-40 animate-fade-up`}
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <div className="px-2 pt-1 pb-2 text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)]">
@@ -97,12 +108,12 @@ export function ModelSwitcher({
                     <AisodLogo size={24} />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                         {m.name}
                       </span>
                       {m.badge && (
-                        <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#1E293B] text-white [[data-theme=dark]_&]:bg-slate-700">
+                        <span className="px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-[#1E293B] text-white">
                           {m.badge}
                         </span>
                       )}
@@ -124,35 +135,86 @@ export function ModelSwitcher({
 
           <div className="my-3 h-px bg-[var(--border-hairline)]" />
 
-          <div className="px-2 pb-2 text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)]">
-            Reasoning Effort
-          </div>
+          {isUncensored ? (
+            <>
+              <div className="px-2 pb-2 text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)]">
+                Thinking
+              </div>
 
-          <div className="grid grid-cols-3 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-            {(
-              [
-                { id: "fast", label: "Fast" },
-                { id: "balanced", label: "Balanced" },
-                { id: "deep", label: "Deep Think" },
-              ] as { id: ReasoningEffort; label: string }[]
-            ).map((opt) => {
-              const active = reasoningEffort === opt.id;
-              return (
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                {(
+                  [
+                    { value: false, label: "Think Off" },
+                    { value: true, label: "Think On" },
+                  ] as const
+                ).map((opt) => {
+                  const active = thinkEnabled === opt.value;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => onChangeThink(opt.value)}
+                      className={`min-h-10 lg:min-h-0 py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
+                        active
+                          ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="px-2 pb-2 flex items-center justify-between">
+                <span className="text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)]">
+                  Reasoning Effort
+                </span>
                 <button
-                  key={opt.id}
                   type="button"
-                  onClick={() => onChangeReasoning(opt.id)}
-                  className={`py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
-                    active
-                      ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
+                  onClick={() => onChangeThink(!thinkEnabled)}
+                  className={`min-h-9 lg:min-h-0 text-[12px] font-medium cursor-pointer transition-colors ${
+                    thinkEnabled
+                      ? "text-[#0066FF] hover:opacity-80"
                       : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
-                  {opt.label}
+                  {thinkEnabled ? "Think On" : "Think Off"}
                 </button>
-              );
-            })}
-          </div>
+              </div>
+
+              <div className="grid grid-cols-3 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+                {(
+                  [
+                    { id: "fast", label: "Fast" },
+                    { id: "balanced", label: "Balanced" },
+                    { id: "deep", label: "Deep Think" },
+                  ] as { id: ReasoningEffort; label: string }[]
+                ).map((opt) => {
+                  const active = thinkEnabled && reasoningEffort === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeReasoning(opt.id);
+                        if (!thinkEnabled) onChangeThink(true);
+                      }}
+                      className={`min-h-10 lg:min-h-0 py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
+                        active
+                          ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

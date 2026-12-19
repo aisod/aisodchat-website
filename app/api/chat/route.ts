@@ -1,16 +1,23 @@
 import { NextRequest } from "next/server";
+import { IMAGE_ASPECT_RATIOS, IMAGE_STYLES } from "@/lib/types";
 import type { ModelId, ReasoningEffort, WebSource } from "@/lib/types";
 import { cancelledTurns, finishInBackground, type BackgroundNotify, type TurnResult } from "@/lib/background-reply";
-import { userIdFromToken } from "@/lib/supabase-server";
+import type { User } from "@supabase/supabase-js";
+import { accountFromRequest } from "@/lib/supabase-server";
+import { checkUsage } from "@/lib/usage";
+import { reportFailure } from "@/lib/monitoring";
+import { readVeniceImages } from "@/lib/venice-image";
 
 const VENICE_CHAT_URL = "https://api.venice.ai/api/v1/chat/completions";
 const VENICE_IMAGE_GENERATE_URL = "https://api.venice.ai/api/v1/image/generate";
 const VENICE_IMAGE_EDIT_URL = "https://api.venice.ai/api/v1/image/edit";
 
-const UNCENSORED_VENICE_MODEL = "glm-5-3-flash-uncensored";
-const STANDARD_VENICE_MODEL = "z-ai-glm-5-3-flash";
-const IMAGE_GENERATE_MODEL = "qwen-image-3";
-const IMAGE_EDIT_MODEL = "qwen-image-3-edit";
+const UNCENSORED_VENICE_MODEL = "abliteration-abliterated-model-large-flash-v2";
+const STANDARD_VENICE_MODEL = "deepseek-v4-1-flash-1214";
+const STANDARD_IMAGE_GENERATE_MODEL = "flux-3-1-image";
+const STANDARD_IMAGE_EDIT_MODEL = "flux-3-1-image-edit";
+const ABLITERATED_IMAGE_GENERATE_MODEL = "seedream-v5-5";
+const ABLITERATED_IMAGE_EDIT_MODEL = "seedream-v5-5-edit";
 
 interface HistoryMessage {
   role: "user" | "assistant";
@@ -30,11 +37,13 @@ interface ChatRequestBody {
   attachedImageDataUrl?: string;
   lastImageDataUrl?: string;
   lastImagePrompt?: string;
+  imageOptions?: { aspectRatio?: string; style?: string; count?: number };
   customInstructions?: string;
   attachments?: Array<{ name: string; type?: string; content?: string }>;
   activeDocument?: { title: string; content: string };
   projectName?: string;
   projectInstructions?: string;
+  projectFiles?: Array<{ name: string; content: string }>;
   memories?: string[];
   memoryEnabled?: boolean;
   isPrivate?: boolean;
@@ -124,121 +133,128 @@ const MEMORY_TOOL = {
   },
 };
 
+function imageCount(options: ChatRequestBody["imageOptions"], isEdit: boolean) {
+  return isEdit ? 1 : Math.min(4, Math.max(1, Math.round(Number(options?.count) || 1)));
+}
+
 async function executeVeniceImageTool(params: {
   toolName: "generate_image" | "edit_image";
   imagePrompt: string;
   sourceDataUrl?: string;
   modelId: ModelId;
   apiKey: string;
+  options?: ChatRequestBody["imageOptions"];
   send: (event: Record<string, unknown>) => void;
 }) {
-  const { toolName, imagePrompt, sourceDataUrl, apiKey, send } = params;
+  const { toolName, imagePrompt, sourceDataUrl, modelId, apiKey, send } = params;
+  const isAbliterated = modelId === "aisod-3a-uncensored";
+  const generateModel = isAbliterated
+    ? ABLITERATED_IMAGE_GENERATE_MODEL
+    : STANDARD_IMAGE_GENERATE_MODEL;
+  const editModel = isAbliterated
+    ? ABLITERATED_IMAGE_EDIT_MODEL
+    : STANDARD_IMAGE_EDIT_MODEL;
   const isEdit = toolName === "edit_image" && Boolean(sourceDataUrl);
   const mode: "generate" | "edit" = isEdit ? "edit" : "generate";
-  const modelName = isEdit ? IMAGE_EDIT_MODEL : IMAGE_GENERATE_MODEL;
+  const modelName = isEdit ? editModel : generateModel;
+  // Only accept known values from the client
+  const aspectRatio = IMAGE_ASPECT_RATIOS.some((a) => a.id === params.options?.aspectRatio)
+    ? params.options!.aspectRatio!
+    : "1:1";
+  const style = (IMAGE_STYLES as readonly string[]).includes(params.options?.style ?? "")
+    ? params.options!.style!
+    : "";
+  const count = imageCount(params.options, isEdit);
+  const startedAt = Date.now();
 
   send({
     type: "image_start",
     mode,
     model: modelName,
     prompt: imagePrompt,
+    count,
+    aspectRatio: isEdit ? undefined : aspectRatio,
+    style: isEdit ? undefined : style || undefined,
   });
 
   try {
+    let res: Response;
     if (isEdit && sourceDataUrl) {
       // Cloud-synced images arrive as signed https URLs — fetch and inline them.
       let base64: string;
       if (/^https?:\/\//.test(sourceDataUrl)) {
-        const imgRes = await fetch(sourceDataUrl);
+        const source = new URL(sourceDataUrl);
+        if (source.origin !== new URL(process.env.SUPABASE_URL!).origin ||
+            !source.pathname.startsWith("/storage/v1/object/sign/chat-images/")) {
+          send({ type: "image_error", error: "Unsupported image source." });
+          return;
+        }
+        const imgRes = await fetch(source, { redirect: "error" });
         if (!imgRes.ok) throw new Error(`Couldn't load the previous image (${imgRes.status}).`);
         base64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
       } else {
         base64 = sourceDataUrl.includes(",") ? sourceDataUrl.split(",")[1] : sourceDataUrl;
       }
 
-      const res = await fetch(VENICE_IMAGE_EDIT_URL, {
+      res = await fetch(VENICE_IMAGE_EDIT_URL, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          modelId: IMAGE_EDIT_MODEL,
+          modelId: editModel,
           prompt: imagePrompt,
           image: base64,
         }),
       });
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => res.statusText);
-        send({
-          type: "image_error",
-          error: `Image edit failed (${res.status}): ${errText.slice(0, 240)}`,
-        });
-        return;
-      }
-
-      const contentType = res.headers.get("content-type") || "image/png";
-      const buf = await res.arrayBuffer();
-      const outB64 = Buffer.from(buf).toString("base64");
-
-      send({
-        type: "image_done",
-        dataUrl: `data:${contentType};base64,${outB64}`,
-        model: IMAGE_EDIT_MODEL,
-        mode: "edit",
-        prompt: imagePrompt,
+    } else {
+      res = await fetch(VENICE_IMAGE_GENERATE_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: generateModel,
+          prompt: imagePrompt,
+          aspect_ratio: aspectRatio,
+          variants: count,
+          ...(style ? { style_preset: style } : {}),
+          format: "webp",
+          hide_watermark: true,
+          safe_mode: false,
+        }),
       });
-      return;
     }
 
-    const res = await fetch(VENICE_IMAGE_GENERATE_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: IMAGE_GENERATE_MODEL,
-        prompt: imagePrompt,
-        width: 1024,
-        height: 1024,
-        format: "webp",
-        hide_watermark: true,
-        safe_mode: false,
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      send({
-        type: "image_error",
-        error: `Image generation failed (${res.status}): ${errText.slice(0, 240)}`,
-      });
+    const result = await readVeniceImages(res, mode, count);
+    if ("error" in result) {
+      send({ type: "image_error", error: result.error });
       return;
     }
-
-    const json = (await res.json()) as { images?: string[] };
-    const first = json.images?.[0];
-    if (!first) {
-      send({ type: "image_error", error: "No image returned from Venice." });
-      return;
-    }
-
+    const dataUrls = result.images.map(({ bytes, contentType }) =>
+      `data:${contentType};base64,${bytes.toString("base64")}`
+    );
     send({
       type: "image_done",
-      dataUrl: `data:image/webp;base64,${first}`,
-      model: IMAGE_GENERATE_MODEL,
-      mode: "generate",
+      dataUrl: dataUrls[0],
+      dataUrls: isEdit ? undefined : dataUrls,
+      notice: result.notice,
+      model: modelName,
+      mode,
       prompt: imagePrompt,
+      aspectRatio: isEdit ? undefined : aspectRatio,
+      style: isEdit ? undefined : style || undefined,
+      durationMs: Date.now() - startedAt,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    send({ type: "image_error", error: msg });
+    await reportFailure("venice", mode, err);
+    send({ type: "image_error", error: "Couldn’t process this image. Please try again." });
   }
 }
 
-function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response {
+function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User): Response {
   const encoder = new TextEncoder();
   const isUncensored = body.modelId === "aisod-3a-uncensored";
   const veniceModel = isUncensored
@@ -254,7 +270,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
     },
     async start(controller) {
       // If the user leaves (app closed / phone locked), keep going and finish in the background.
-      const bgUid = body.notify && !body.isPrivate ? await userIdFromToken(body.notify.token) : null;
+      const bgUid = body.notify && !body.isPrivate ? user.id : null;
       const result: TurnResult = { text: "", memories: [] };
       let closed = false;
       const send = (event: Record<string, unknown>) => {
@@ -264,7 +280,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
           result.document = { ...(event.document as { title: string; filename: string; content: string }), update: Boolean(event.update) };
         else if (event.type === "image_start") result.image = { prompt: String(event.prompt ?? ""), model: event.model as string, mode: event.mode as string };
         else if (event.type === "image_done")
-          result.image = { prompt: String(event.prompt ?? ""), dataUrl: event.dataUrl as string, model: event.model as string, mode: event.mode as string };
+          result.image = { prompt: String(event.prompt ?? ""), dataUrl: event.dataUrl as string, notice: event.notice as string | undefined, model: event.model as string, mode: event.mode as string };
         else if (event.type === "image_error") result.image = { ...(result.image ?? { prompt: "" }), error: String(event.error ?? "") };
         else if (event.type === "memory" && typeof event.text === "string") result.memories.push(event.text);
         if (clientGone.value) return;
@@ -289,7 +305,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
           try {
             await finishInBackground(bgUid, body.notify, body.modelId, result);
           } catch (err) {
-            console.error("[chat] background finish failed", err);
+            await reportFailure("chat", "background", err);
           }
         }
       };
@@ -302,6 +318,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
           sourceDataUrl: body.attachedImageDataUrl,
           modelId: body.modelId,
           apiKey,
+          options: body.imageOptions,
           send,
         });
         await finish();
@@ -314,6 +331,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
           imagePrompt: body.prompt,
           modelId: body.modelId,
           apiKey,
+          options: body.imageOptions,
           send,
         });
         await finish();
@@ -326,7 +344,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
 
       const systemParts = [
         isUncensored
-          ? "You are Aisod 3A Uncensored inside AisodChat. Be direct, helpful, and concise without lectures or filler."
+          ? "You are Aisod 3A Abliterated inside AisodChat. Be direct, helpful, and concise without lectures or filler."
           : "You are Aisod 3A inside AisodChat. Be clear, intelligent, and concise.",
         `CRITICAL TOOL RULES:
 - You have native function tools: \`generate_image(prompt)\`, \`edit_image(prompt)\`, and \`write_document(title, content)\`${allowMemory ? ", and `save_memory(fact)`" : ""}.
@@ -389,6 +407,20 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
           }`
         );
       }
+      if (body.projectFiles && body.projectFiles.length > 0) {
+        let budget = 120000;
+        const chunks: string[] = [];
+        for (const f of body.projectFiles.slice(0, 10)) {
+          if (budget <= 0) break;
+          const text = String(f.content ?? "").slice(0, Math.min(40000, budget));
+          if (!text.trim()) continue;
+          budget -= text.length;
+          chunks.push(`--- Project file: ${String(f.name || "note").slice(0, 120)} ---\n${text}\n--- End of file ---`);
+        }
+        if (chunks.length > 0) {
+          systemParts.push(`Project knowledge files (use these as reference when answering):\n${chunks.join("\n\n")}`);
+        }
+      }
       if (body.customInstructions?.trim()) {
         systemParts.push(`User instructions:\n${body.customInstructions.trim()}`);
       }
@@ -417,10 +449,10 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
         { role: "user", content: body.prompt },
       ];
 
-      const effortMap: Record<ReasoningEffort, "low" | "medium" | "high"> = {
+      const effortMap: Record<ReasoningEffort, "low" | "high" | "max"> = {
         fast: "low",
-        balanced: "medium",
-        deep: "high",
+        balanced: "high",
+        deep: "max",
       };
 
       const startedAt = Date.now();
@@ -498,24 +530,33 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
             tools,
             tool_choice: "auto",
             stream: true,
-            reasoning_effort:
-              body.voiceMode || !body.thinkEnabled
-                ? "low"
-                : effortMap[body.reasoningEffort],
+            ...(isUncensored
+              ? {}
+              : {
+                  reasoning_effort:
+                    body.voiceMode || !body.thinkEnabled
+                      ? "none"
+                      : effortMap[body.reasoningEffort],
+                }),
             venice_parameters: {
               include_venice_system_prompt: false,
               enable_web_search: body.webEnabled ? "on" : "off",
               enable_web_citations: body.webEnabled,
+              // Without this Venice never streams the source links
+              include_search_results_in_stream: body.webEnabled,
               strip_thinking_response: body.voiceMode || !body.thinkEnabled,
+              ...(isUncensored && (body.voiceMode || !body.thinkEnabled)
+                ? { disable_thinking: true }
+                : {}),
             },
           }),
         });
 
         if (!upstream.ok || !upstream.body) {
-          const errText = await upstream.text().catch(() => upstream.statusText);
+          await reportFailure("venice", "chat", undefined, upstream.status);
           send({
             type: "delta",
-            text: `Sorry, the model is unavailable right now (${upstream.status}). ${errText.slice(0, 200)}`,
+            text: "Sorry, the model is unavailable right now. Please try again.",
           });
           return null;
         }
@@ -586,6 +627,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
                     }
                     return { title: c.title || domain, domain, url: c.url! };
                   });
+                if (webSources.length > 0) send({ type: "sources", webSources });
               }
 
               const delta = parsed.choices?.[0]?.delta;
@@ -704,6 +746,12 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
             (c) => c.name === "generate_image" || c.name === "edit_image"
           );
           if (imageCall) {
+            const editing = imageCall.name === "edit_image" && hasPreviousImage;
+            const blocked = await checkUsage(user, "images", imageCount(body.imageOptions, editing));
+            if (blocked) {
+              send({ type: "image_error", error: (await blocked.json()).error });
+              break;
+            }
             const args = parseArgs(imageCall.args);
             await executeVeniceImageTool({
               toolName: imageCall.name as "generate_image" | "edit_image",
@@ -711,6 +759,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
               sourceDataUrl,
               modelId: body.modelId,
               apiKey,
+              options: body.imageOptions,
               send,
             });
             break;
@@ -753,8 +802,8 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
 
         await finish();
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        send({ type: "delta", text: `Connection error: ${msg}` });
+        await reportFailure("venice", "stream", err);
+        send({ type: "delta", text: "The connection dropped. Please try again." });
         await finish();
       }
     },
@@ -770,23 +819,24 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string): Response 
 }
 
 export async function POST(req: NextRequest) {
-  const body = (await req.json()) as ChatRequestBody;
+  const user = await accountFromRequest(req);
+  if (!user) {
+    return Response.json({ error: "Please sign in again." }, { status: 401 });
+  }
+  const body = (await req.json().catch(() => null)) as ChatRequestBody | null;
+  if (!body || typeof body.prompt !== "string" || (!body.prompt.trim() && !body.attachments?.length && !body.attachedImageDataUrl)) {
+    return Response.json({ error: "A prompt or attachment is required." }, { status: 400 });
+  }
   const veniceKey = process.env.VENICE_API_KEY?.trim();
 
   if (!veniceKey) {
-    return new Response(
-      `data: ${JSON.stringify({
-        type: "delta",
-        text: "Missing `VENICE_API_KEY` in `.env`.",
-      })}\n\ndata: ${JSON.stringify({ type: "done" })}\n\n`,
-      {
-        headers: {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-        },
-      }
-    );
+    await reportFailure("venice", "configuration");
+    return Response.json({ error: "Chat is temporarily unavailable." }, { status: 503 });
   }
 
-  return streamVeniceWithTools(body, veniceKey);
+  const directImage = body.attachedImageDataUrl || body.forceImageMode;
+  const blocked = directImage
+    ? await checkUsage(user, "images", imageCount(body.imageOptions, Boolean(body.attachedImageDataUrl)))
+    : await checkUsage(user, "messages");
+  return blocked ?? streamVeniceWithTools(body, veniceKey, user);
 }

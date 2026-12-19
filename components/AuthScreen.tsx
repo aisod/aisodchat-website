@@ -308,10 +308,10 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="relative min-h-screen w-full flex flex-col justify-between bg-[var(--bg-canvas)] text-[var(--ink-primary)] overflow-hidden">
+    <div className="relative safe-screen min-h-dvh shrink-0 w-full flex flex-col justify-between bg-[var(--bg-canvas)] text-[var(--ink-primary)] overflow-hidden">
       {/* Subtle top ambient aura */}
       <div
-        className="pointer-events-none absolute top-[-180px] left-1/2 -translate-x-1/2 w-[640px] h-[320px] rounded-full blur-[110px] opacity-25"
+        className="pointer-events-none absolute top-[-180px] left-1/2 -translate-x-1/2 w-full max-w-[640px] h-[320px] rounded-full blur-[110px] opacity-25"
         style={{
           background:
             "radial-gradient(circle, rgba(0, 229, 255, 0.55) 0%, rgba(0, 102, 255, 0.35) 55%, transparent 80%)",
@@ -319,7 +319,7 @@ export function AuthScreen() {
       />
 
       {/* Minimal Top Brand Bar */}
-      <header className="relative z-10 px-6 sm:px-8 h-16 flex items-center">
+      <header className="relative z-10 px-4 sm:px-8 h-14 sm:h-16 shrink-0 flex items-center">
         <div className="flex items-center gap-2.5">
           <AisodLogo size={28} />
           <span className="text-[16.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
@@ -329,11 +329,11 @@ export function AuthScreen() {
       </header>
 
       {/* Centered Auth Card / Flow */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-10">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-5 sm:pb-10">
         <div className="w-full max-w-[384px] flex flex-col items-center">
           <AisodLogo size={48} className="mb-5" />
 
-          <h1 className="text-[28px] font-semibold tracking-tight text-center text-[var(--ink-primary)]">
+          <h1 className="text-[clamp(22px,7vw,28px)] font-semibold tracking-tight text-center text-[var(--ink-primary)]">
             {step === "choose" ? "Welcome to AisodChat" : step === "email" ? "Continue with email" : "Check your inbox"}
           </h1>
           <p className="mt-1.5 text-[14.5px] text-[var(--ink-muted)] text-center leading-relaxed">
@@ -341,7 +341,7 @@ export function AuthScreen() {
               ? "Sign in or create an account to continue."
               : step === "email"
                 ? "We'll email you a 6-digit sign-in code."
-                : <>Enter the 6-digit code sent to <strong className="font-medium text-[var(--ink-primary)] break-all">{email}</strong></>}
+                : <>Enter the 6-digit code sent to <strong className="font-medium text-[var(--ink-primary)] block wrap-anywhere">{email}</strong></>}
           </p>
 
           {step === "choose" ? (
@@ -363,7 +363,7 @@ export function AuthScreen() {
                   setStep("email");
                   setError(null);
                 }}
-                className="w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] [[data-theme=dark]_&]:bg-[#0066FF] [[data-theme=dark]_&]:hover:bg-[#0055DD] text-white text-[14.5px] font-medium transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
+                className="w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-[14.5px] font-medium transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
               >
                 <svg
                   width={17}
@@ -406,7 +406,7 @@ export function AuthScreen() {
                     key={shakeCount}
                     role="group"
                     aria-label="6-digit verification code"
-                    className={`flex items-center justify-center gap-2 sm:gap-2.5 ${shakeCount > 0 && error ? "animate-otp-shake" : ""}`}
+                    className={`flex items-center justify-center gap-[clamp(4px,1.75vw,10px)] ${shakeCount > 0 && error ? "animate-otp-shake" : ""}`}
                   >
                     {digits.map((digit, index) => (
                       <React.Fragment key={index}>
@@ -434,7 +434,7 @@ export function AuthScreen() {
                           onPaste={(e) => handleDigitPaste(index, e)}
                           onFocus={(e) => e.currentTarget.select()}
                           className={[
-                            "w-11 h-[54px] sm:w-12 sm:h-[56px] rounded-xl text-center text-[22px] font-semibold tabular-nums",
+                            "min-w-0 flex-1 max-w-12 h-[clamp(46px,14vw,54px)] sm:w-12 sm:h-[56px] rounded-xl text-center text-[22px] font-semibold tabular-nums",
                             "bg-[var(--bg-elevated)] text-[var(--ink-primary)] caret-[#0066FF]",
                             "border-[1.5px] outline-none shadow-[0_1px_2px_rgba(15,23,42,0.04)]",
                             "disabled:opacity-60 disabled:cursor-wait",
@@ -453,7 +453,7 @@ export function AuthScreen() {
                       type="button"
                       disabled={Boolean(busy)}
                       onClick={() => void handlePasteFromClipboard()}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] px-3 py-1 text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] px-3 py-2.5 text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <svg
                         width={13}
@@ -478,7 +478,7 @@ export function AuthScreen() {
               {error && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-red-500/20 bg-red-500/[0.06] px-3.5 py-2.5 text-[13px] text-red-600 [[data-theme=dark]_&]:text-red-400 font-medium text-center"
+                  className="rounded-xl border border-red-500/20 bg-red-500/[0.06] px-3.5 py-2.5 text-[13px] text-red-600 font-medium text-center"
                 >
                   {error}
                 </div>
@@ -486,7 +486,7 @@ export function AuthScreen() {
               {info && (
                 <div
                   role="status"
-                  className="rounded-xl border border-[#0066FF]/20 bg-[#0066FF]/[0.06] px-3.5 py-2.5 text-[13px] text-[#0066FF] [[data-theme=dark]_&]:text-[#4DA3FF] font-medium text-center"
+                  className="rounded-xl border border-[#0066FF]/20 bg-[#0066FF]/[0.06] px-3.5 py-2.5 text-[13px] text-[#0066FF] font-medium text-center"
                 >
                   {info}
                 </div>
@@ -495,7 +495,7 @@ export function AuthScreen() {
               <button
                 type="submit"
                 disabled={Boolean(busy) || (step === "code" && !isCodeComplete)}
-                className="disabled:opacity-50 disabled:cursor-not-allowed w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] [[data-theme=dark]_&]:bg-[#0066FF] [[data-theme=dark]_&]:hover:bg-[#0055DD] text-white text-[14.5px] font-medium transition-all flex items-center justify-center gap-2 cursor-pointer"
+                className="disabled:opacity-50 disabled:cursor-not-allowed w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-[14.5px] font-medium transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 {busy && (
                   <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
@@ -509,7 +509,7 @@ export function AuthScreen() {
                       : "Verify and sign in"}
               </button>
 
-              <div className="pt-1 flex items-center justify-between text-[13px] text-[var(--ink-muted)]">
+              <div className="pt-1 flex flex-wrap gap-2 items-center justify-between text-[13px] text-[var(--ink-muted)]">
                 <button
                   type="button"
                   disabled={Boolean(busy)}
@@ -541,8 +541,11 @@ export function AuthScreen() {
       </main>
 
       {/* Minimal Footer */}
-      <footer className="relative z-10 pb-6 px-6 text-center text-[12px] text-[var(--ink-faint)]">
-        By continuing, you agree to our Terms and Privacy Policy.
+      <footer className="relative z-10 pb-5 px-4 text-center text-[12px] text-[var(--ink-faint)]">
+        By continuing, you agree to our{" "}
+        <a className="underline underline-offset-2 text-[var(--ink-secondary)]" href="/terms" target="_blank" rel="noopener">Terms</a>{" "}
+        and acknowledge our{" "}
+        <a className="underline underline-offset-2 text-[var(--ink-secondary)]" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.
       </footer>
     </div>
   );

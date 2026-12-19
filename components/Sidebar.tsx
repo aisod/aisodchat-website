@@ -31,6 +31,8 @@ interface SidebarProps {
   user: UserProfile;
 }
 
+const noopSubscribe = () => () => {};
+
 export function Sidebar({
   collapsed,
   mobileOpen,
@@ -47,6 +49,11 @@ export function Sidebar({
   onOpenSettings,
   user,
 }: SidebarProps) {
+  const isMac = React.useSyncExternalStore(
+    noopSubscribe,
+    () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
+    () => true
+  );
   const groups: ("Today" | "Yesterday" | "Previous 7 Days")[] = [
     "Today",
     "Yesterday",
@@ -56,7 +63,7 @@ export function Sidebar({
   // Collapsed slim icon-only rail (Desktop, matches Screen 5)
   if (collapsed && !mobileOpen) {
     return (
-      <aside className="hidden md:flex flex-col items-center w-[58px] shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] py-3.5 justify-between select-none">
+      <aside className="hidden lg:flex flex-col items-center w-[58px] shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] py-3.5 justify-between select-none">
         <div className="flex flex-col items-center gap-3">
           <button
             type="button"
@@ -85,6 +92,19 @@ export function Sidebar({
             className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
           >
             <SearchIcon size={17} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectNav("images")}
+            title="Images"
+            className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              activeNav === "images"
+                ? "bg-[var(--bg-active)] text-[#0066FF]"
+                : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            }`}
+          >
+            <ImagesGlyph size={17} />
           </button>
 
           <button
@@ -137,7 +157,7 @@ export function Sidebar({
   }
 
   const sidebarBody = (
-    <aside className="flex flex-col w-[264px] shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] select-none">
+    <aside className="flex flex-col w-[min(320px,85vw)] lg:w-[264px] overflow-y-auto overscroll-contain shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] select-none">
       {/* Top Brand Header */}
       <div className="flex items-center justify-between px-4 h-14 shrink-0">
         <button
@@ -182,7 +202,7 @@ export function Sidebar({
       </div>
 
       {/* Primary Nav Links */}
-      <nav className="px-3 py-1.5 space-y-0.5">
+      <nav className="px-3 py-1.5 space-y-1 lg:space-y-0.5 max-lg:[&>button]:min-h-11">
         <button
           type="button"
           onClick={() => {
@@ -195,9 +215,28 @@ export function Sidebar({
             <SearchIcon size={15} className="text-[var(--ink-muted)]" />
             Search
           </span>
-          <kbd className="text-[11px] font-mono text-[var(--ink-faint)] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
-            ⌘K
+          <kbd className="hidden lg:inline text-[11px] font-mono text-[var(--ink-faint)] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
+            {isMac ? "⌘K" : "Ctrl K"}
           </kbd>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSelectNav("images");
+            onCloseMobile();
+          }}
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] transition-colors cursor-pointer ${
+            activeNav === "images"
+              ? "bg-[var(--bg-active)] text-[#0066FF] font-medium"
+              : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          }`}
+        >
+          <ImagesGlyph
+            size={15}
+            className={activeNav === "images" ? "text-[#0066FF]" : "text-[var(--ink-muted)]"}
+          />
+          Images
         </button>
 
         <button
@@ -240,7 +279,7 @@ export function Sidebar({
       </nav>
 
       {/* Grouped Chat History */}
-      <div className="flex-1 overflow-y-auto px-3 pt-4 pb-4 space-y-4">
+      <div className="flex-1 min-h-28 overflow-y-auto px-3 pt-4 pb-4 space-y-4">
         {threads.filter((t) => !t.isTemporary).length === 0 ? (
           <div className="px-2.5 pt-2">
             <div className="text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)] mb-2">
@@ -292,10 +331,10 @@ export function Sidebar({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (window.confirm(`Delete "${thread.title}"? This can't be undone.`)) onDeleteThread(thread.id);
+                            onDeleteThread(thread.id);
                           }}
                           title="Delete chat"
-                          className="md:opacity-0 md:group-hover:opacity-100 p-1.5 mr-1 rounded-md text-[var(--ink-faint)] hover:text-red-500 transition-all cursor-pointer"
+                          className="pointer-fine:lg:opacity-0 lg:group-hover:opacity-100 focus-visible:opacity-100 p-3 lg:p-1.5 mr-1 rounded-md text-[var(--ink-faint)] hover:text-red-500 transition-all cursor-pointer"
                         >
                           <TrashIcon size={13} />
                         </button>
@@ -343,16 +382,26 @@ export function Sidebar({
 
   return (
     <>
-      <div className="hidden md:flex h-full shrink-0">{sidebarBody}</div>
+      <div className="hidden lg:flex h-full shrink-0">{sidebarBody}</div>
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
+        <div className="screen-overlay safe-screen z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-950/35 backdrop-blur-[1px]"
+            className="absolute inset-0 bg-slate-950/35 backdrop-blur-[1px]"
             onClick={onCloseMobile}
           />
-          <div className="relative z-10 h-full">{sidebarBody}</div>
+          <div className="relative z-10 h-full max-w-full">{sidebarBody}</div>
         </div>
       )}
     </>
+  );
+}
+
+function ImagesGlyph({ size = 16, className = "" }: { size?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <rect x="3" y="3" width="18" height="18" rx="3" />
+      <circle cx="9" cy="9" r="2" />
+      <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+    </svg>
   );
 }

@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
+import { accountFromRequest } from "@/lib/supabase-server";
+import { checkUsage } from "@/lib/usage";
+import { reportFailure } from "@/lib/monitoring";
 
 // Rewrites one line/paragraph of a Canvas document (Shorter / Clearer / Expand / custom).
 export async function POST(req: NextRequest) {
+  const account = await accountFromRequest(req);
+  if (!account) {
+    return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+  }
   const apiKey = process.env.VENICE_API_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json({ error: "Missing VENICE_API_KEY in .env" }, { status: 500 });
@@ -16,12 +23,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "text and instruction are required" }, { status: 400 });
   }
 
+  const blocked = await checkUsage(account, "messages");
+  if (blocked) return blocked;
+
   const res = await fetch("https://api.venice.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: "z-ai-glm-5-3-flash",
-      reasoning_effort: "low",
+      model: "deepseek-v4-1-flash-1214",
+      reasoning_effort: "none",
       venice_parameters: { include_venice_system_prompt: false, strip_thinking_response: true },
       messages: [
         {
@@ -38,6 +48,7 @@ export async function POST(req: NextRequest) {
   }).catch(() => null);
 
   if (!res || !res.ok) {
+    await reportFailure("venice", "rewrite", undefined, res?.status);
     return NextResponse.json({ error: "Rewrite failed. Try again." }, { status: 502 });
   }
   const json = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };

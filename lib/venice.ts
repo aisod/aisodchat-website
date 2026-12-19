@@ -1,5 +1,5 @@
 export const VENICE_BASE_URL = "https://api.venice.ai/api/v1";
-export const VENICE_DEFAULT_MODEL = "zai-org-glm-5-2";
+export const VENICE_DEFAULT_MODEL = "deepseek-v4-1-flash-1214";
 
 export interface VeniceMessage {
   role: "system" | "user" | "assistant";

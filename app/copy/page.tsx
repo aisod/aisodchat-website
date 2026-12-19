@@ -1,11 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 // Opened from the "Copy code" button in the sign-in email: /copy#123456
 // The code lives in the URL hash, so it is never sent to the server.
 export default function CopyCodePage() {
-  const [code, setCode] = useState("");
+  const code = useSyncExternalStore(
+    (cb) => {
+      window.addEventListener("hashchange", cb);
+      return () => window.removeEventListener("hashchange", cb);
+    },
+    () => window.location.hash.replace(/\D/g, "").slice(0, 6),
+    () => ""
+  );
   const [copied, setCopied] = useState(false);
 
   const copy = async (value: string) => {
@@ -18,14 +25,14 @@ export default function CopyCodePage() {
   };
 
   useEffect(() => {
-    const value = window.location.hash.replace(/\D/g, "").slice(0, 6);
-    setCode(value);
-    if (value) void copy(value); // Works when the browser allows it; otherwise tap the button.
-  }, []);
+    // Works when the browser allows it; otherwise tap the button.
+    if (code) navigator.clipboard?.writeText(code).then(() => setCopied(true), () => {});
+  }, [code]);
 
   return (
-    <main style={{ minHeight: "100dvh", display: "grid", placeItems: "center", padding: 24, background: "var(--bg-canvas)", color: "var(--ink-primary)", fontFamily: "var(--font-geist-sans), system-ui, sans-serif" }}>
-      <div style={{ width: "100%", maxWidth: 380, textAlign: "center" }}>
+    <main className="safe-screen min-h-dvh shrink-0 grid place-items-center">
+      <div className="w-full max-w-[420px] p-4 sm:p-5 text-center">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/icon-192.png" alt="AisodChat" width={48} height={48} style={{ borderRadius: 12, margin: "0 auto 16px" }} />
         <h1 style={{ fontSize: 20, fontWeight: 600, margin: "0 0 20px" }}>Your AisodChat code</h1>
         <div style={{ display: "flex", justifyContent: "center", gap: 6, marginBottom: 20 }}>

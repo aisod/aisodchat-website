@@ -12,6 +12,7 @@ const AISOD_LOGO_URL =
 
 interface OtpRuntimeState {
   lastSentByEmail: Map<string, number>;
+  sendsByIp?: Map<string, number[]>;
   attemptsByNonce: Map<string, { count: number; exp: number }>;
   usedNonces: Map<string, number>;
 }
@@ -76,6 +77,24 @@ export function checkSendCooldown(email: string): { ok: true } | { ok: false; re
 
 export function recordSend(email: string) {
   state.lastSentByEmail.set(email, Date.now());
+}
+
+const IP_WINDOW_MS = 15 * 60 * 1000;
+const IP_MAX_SENDS = 8;
+
+/** Stops one device from mass-emailing codes to many addresses (best effort, per server instance). */
+export function checkIpLimit(ip: string): { ok: true } | { ok: false; retryAfterSec: number } {
+  const now = Date.now();
+  const map = (state.sendsByIp ??= new Map<string, number[]>());
+  const recent = (map.get(ip) ?? []).filter((t) => now - t < IP_WINDOW_MS);
+  if (recent.length >= IP_MAX_SENDS) {
+    map.set(ip, recent);
+    return { ok: false, retryAfterSec: Math.ceil((IP_WINDOW_MS - (now - recent[0])) / 1000) };
+  }
+  recent.push(now);
+  map.set(ip, recent);
+  if (map.size > 5000) map.clear();
+  return { ok: true };
 }
 
 /** Generate a cryptographically random 6-digit numeric code and its signed cookie token. */

@@ -1,7 +1,10 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import { authJsonHeaders } from "@/lib/supabase-client";
+
+import React, { useEffect, useRef, useState } from "react";
 import { AisodLogo } from "./AisodLogo";
+import { PlanPanel } from "./PlanPanel";
 import {
   CloseIcon,
   CreditCardIcon,
@@ -21,7 +24,6 @@ import {
   type ModelId,
   type ReasoningEffort,
   type SettingsTabId,
-  type ThemeMode,
   type UserProfile,
 } from "@/lib/types";
 
@@ -67,6 +69,10 @@ const TABS: {
   { id: "account", label: "Account & Billing", icon: CreditCardIcon },
 ];
 
+function showActiveTab(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 export function SettingsModal({
   open,
   initialTab = "models",
@@ -89,9 +95,36 @@ export function SettingsModal({
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [previewPlaying, setPreviewPlaying] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState("");
   const [clearedNotice, setClearedNotice] = useState(false);
   const [emailStatus, setEmailStatus] = useState<"idle" | "sending" | "sent" | string>("idle");
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      previewAudioRef.current?.pause();
+      previewAudioRef.current = null;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      previewAudioRef.current?.pause();
+      previewAudioRef.current = null;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = null;
+      }
+    };
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -104,71 +137,97 @@ export function SettingsModal({
     // Only one preview at a time
     previewAudioRef.current?.pause();
     previewAudioRef.current = null;
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
     setPreviewPlaying(preset.id);
+    setPreviewError("");
     try {
       const res = await fetch("/api/tts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await authJsonHeaders(),
         body: JSON.stringify({
           text: preset.sampleLine,
           preset: preset.id,
           speed: settings.voiceSpeed,
         }),
       });
-      if (!res.ok) throw new Error("TTS failed");
+      if (!res.ok) {
+        setPreviewError((await res.json()).error || "Couldn’t play this preview.");
+        setPreviewPlaying(null);
+        return;
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
+      previewUrlRef.current = url;
       const audio = new Audio(url);
       previewAudioRef.current = audio;
       audio.onended = () => {
+        if (previewUrlRef.current === url) previewUrlRef.current = null;
         URL.revokeObjectURL(url);
         if (previewAudioRef.current === audio) setPreviewPlaying(null);
       };
       audio.onerror = () => {
+        if (previewUrlRef.current === url) previewUrlRef.current = null;
         URL.revokeObjectURL(url);
         setPreviewPlaying(null);
       };
       await audio.play();
     } catch {
       setPreviewPlaying(null);
+      setPreviewError("Couldn’t play this preview.");
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/25 backdrop-blur-[2px]"
+      className="screen-overlay settings-overlay z-50 flex items-center justify-center bg-slate-900/25 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[820px] h-[610px] max-h-[90vh] rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] overflow-hidden flex flex-col sm:flex-row animate-fade-up"
+        className="w-full max-w-[820px] h-full md:h-[610px] max-h-full md:rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] overflow-hidden flex flex-col md:flex-row animate-fade-up"
         style={{ boxShadow: "var(--shadow-popover)" }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left Navigation Column (Screen 7) */}
-        <aside className="w-full sm:w-[228px] shrink-0 bg-[var(--bg-sidebar)] border-b sm:border-b-0 sm:border-r border-[var(--border-hairline)] p-4 flex flex-col">
-          <div className="px-2 pb-3 sm:pb-4 flex items-center justify-between">
+        <aside className="w-full md:w-[216px] shrink-0 bg-[var(--bg-sidebar)] border-b md:border-b-0 md:border-r border-[var(--border-hairline)] p-2 md:p-4 flex flex-col md:overflow-y-auto">
+          <div className="px-1 md:px-2 md:pb-4 gap-2 flex items-center justify-between">
             <h2 className="text-[17px] font-semibold text-[var(--ink-primary)]">
               Settings
             </h2>
+            <select
+              aria-label="Settings section"
+              className="md:hidden ml-auto min-w-0 max-w-[58%] h-10 px-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)]"
+              value={activeTab}
+              onChange={(e) => setActiveTab(e.target.value as SettingsTabId)}
+            >
+              {TABS.map((tab) => (
+                <option key={tab.id} value={tab.id}>{tab.id === "models" ? "Models" : tab.label}</option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={onClose}
-              className="sm:hidden p-1.5 rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              aria-label="Close settings"
+              className="md:hidden size-10 shrink-0 grid place-items-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <CloseIcon size={16} />
             </button>
           </div>
 
-          <nav className="flex sm:flex-col gap-1 overflow-x-auto sm:overflow-visible pb-1 sm:pb-0">
+          <nav className="hidden md:flex flex-col gap-1">
             {TABS.map((tab) => {
               const Icon = tab.icon;
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
+                  aria-current={active ? "page" : undefined}
+                  ref={active ? showActiveTab : undefined}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`flex items-center gap-2 px-2 py-2 rounded-xl text-[13.5px] whitespace-nowrap transition-colors cursor-pointer ${
                     active
                       ? "bg-[var(--bg-active)] text-[var(--ink-primary)] font-medium"
                       : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
@@ -186,21 +245,25 @@ export function SettingsModal({
         </aside>
 
         {/* Right Content Area */}
-        <div className="flex-1 min-w-0 flex flex-col">
-          <div className="h-14 px-6 border-b border-[var(--border-hairline)] flex items-center justify-between shrink-0">
+        <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className="hidden md:flex h-14 px-6 border-b border-[var(--border-hairline)] items-center justify-between shrink-0">
             <h3 className="text-[16.5px] font-semibold text-[var(--ink-primary)]">
               {TABS.find((t) => t.id === activeTab)?.label}
             </h3>
             <button
               type="button"
               onClick={onClose}
-              className="hidden sm:flex w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] items-center justify-center transition-colors cursor-pointer"
+              aria-label="Close settings"
+              className="flex w-8 h-8 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] items-center justify-center transition-colors cursor-pointer"
             >
               <CloseIcon size={16} />
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <div key={activeTab} className="@container flex-1 overscroll-contain overflow-y-auto wrap-anywhere p-4 sm:p-6 space-y-6">
+            {previewError && (activeTab === "models" || activeTab === "voice") && (
+              <p className="text-sm text-[var(--ink-secondary)]" role="alert">{previewError}</p>
+            )}
             {/* TAB: MODELS & AISOD 3A (Matches Screen 7 exact layout) */}
             {activeTab === "models" && (
               <>
@@ -208,7 +271,7 @@ export function SettingsModal({
                   <div className="text-[13.5px] font-semibold text-[var(--ink-primary)] mb-3">
                     Default Model
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 @min-[450px]:grid-cols-2 gap-3">
                     {(["aisod-3a", "aisod-3a-uncensored"] as ModelId[]).map(
                       (id) => {
                         const m = AISOD_MODELS[id];
@@ -225,7 +288,7 @@ export function SettingsModal({
                             }`}
                           >
                             <AisodLogo size={26} className="mb-3" />
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
                                 {m.name}
                               </span>
@@ -238,7 +301,7 @@ export function SettingsModal({
                             <p className="mt-1 text-[12.5px] text-[var(--ink-muted)] leading-snug">
                               {id === "aisod-3a"
                                 ? "Balanced flagship model for everyday tasks and deep reasoning."
-                                : "Open-ended responses without content guardrails."}
+                                : m.description}
                             </p>
                           </button>
                         );
@@ -250,13 +313,13 @@ export function SettingsModal({
                 <div className="h-px bg-[var(--border-hairline)]" />
 
                 {/* Default Reasoning Effort */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col @min-[490px]:flex-row @min-[490px]:items-center justify-between gap-3">
                   <div>
                     <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                       Default Reasoning Effort
                     </div>
                     <p className="text-[12.5px] text-[var(--ink-muted)]">
-                      Choose how much thinking effort to allocate to responses
+                      Applies to Aisod 3A (Aisod 3A Abliterated uses Think On / Off in chat)
                     </p>
                   </div>
                   <div className="grid grid-cols-3 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] shrink-0">
@@ -273,41 +336,13 @@ export function SettingsModal({
                         onClick={() =>
                           onUpdateSettings({ defaultReasoning: opt.id })
                         }
-                        className={`px-3 py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
+                        className={`min-h-9 px-1 @sm:px-2 py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
                           settings.defaultReasoning === opt.id
                             ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
                             : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                         }`}
                       >
                         {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Appearance */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                      Appearance
-                    </div>
-                    <p className="text-[12.5px] text-[var(--ink-muted)]">
-                      Choose light, dark, or system theme
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-3 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] shrink-0">
-                    {(["light", "dark", "system"] as ThemeMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => onUpdateSettings({ appearance: mode })}
-                        className={`px-3.5 py-1.5 text-[12.5px] font-medium capitalize rounded-lg transition-all cursor-pointer ${
-                          settings.appearance === mode
-                            ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
-                            : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        {mode}
                       </button>
                     ))}
                   </div>
@@ -356,34 +391,7 @@ export function SettingsModal({
             {/* TAB: GENERAL */}
             {activeTab === "general" && (
               <>
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                      Appearance
-                    </div>
-                    <p className="text-[12.5px] text-[var(--ink-muted)]">
-                      Switch between Light, Dark, or your OS preference
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-3 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
-                    {(["light", "dark", "system"] as ThemeMode[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => onUpdateSettings({ appearance: mode })}
-                        className={`px-3 py-1.5 text-[12.5px] font-medium capitalize rounded-lg cursor-pointer ${
-                          settings.appearance === mode
-                            ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
-                            : "text-[var(--ink-muted)]"
-                        }`}
-                      >
-                        {mode}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-col gap-2 @min-[450px]:flex-row @min-[450px]:items-center justify-between">
                   <div>
                     <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                       Language
@@ -445,7 +453,7 @@ export function SettingsModal({
                   />
                 </div>
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col @min-[490px]:flex-row @min-[490px]:items-center justify-between gap-3">
                   <div>
                     <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                       Response style
@@ -454,13 +462,13 @@ export function SettingsModal({
                       How long and how technical Aisod&apos;s answers are
                     </p>
                   </div>
-                  <div className="grid grid-cols-4 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] shrink-0">
+                  <div className="grid grid-cols-2 @sm:grid-cols-4 p-1 rounded-xl bg-[var(--bg-subtle)] border border-[var(--border-hairline)] shrink-0">
                     {(["Balanced", "Concise", "Detailed", "Technical"] as const).map((style) => (
                       <button
                         key={style}
                         type="button"
                         onClick={() => onUpdateSettings({ responseStyle: style })}
-                        className={`px-2.5 py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
+                        className={`min-h-9 px-1.5 py-1.5 text-[12.5px] font-medium rounded-lg transition-all cursor-pointer ${
                           settings.responseStyle === style
                             ? "bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-xs"
                             : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
@@ -509,7 +517,7 @@ export function SettingsModal({
             {/* TAB: VOICE */}
             {activeTab === "voice" && (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 @min-[450px]:grid-cols-2 gap-3">
                   {VOICE_PRESETS.map((preset) => {
                     const active = settings.voicePreset === preset.id;
                     return (
@@ -538,7 +546,7 @@ export function SettingsModal({
                             e.stopPropagation();
                             handlePlayVoicePreview(preset.id);
                           }}
-                          className="h-8 px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[12px] font-medium flex items-center gap-1 cursor-pointer"
+                          className="shrink-0 h-9 px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[12px] font-medium flex items-center gap-1 cursor-pointer"
                         >
                           <PlayIcon size={10} />
                           {previewPlaying === preset.id ? "Playing" : "Preview"}
@@ -598,7 +606,7 @@ export function SettingsModal({
                       Improve Aisod 3A for everyone
                     </div>
                     <p className="text-[12.5px] text-[var(--ink-muted)]">
-                      Off by default. Your chats and Uncensored sessions remain private.
+                      Off by default. Your chats and Abliterated sessions remain private.
                     </p>
                   </div>
                   <ToggleSwitch
@@ -611,7 +619,7 @@ export function SettingsModal({
 
                 <div className="h-px bg-[var(--border-hairline)]" />
 
-                <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-col gap-2 @min-[450px]:flex-row @min-[450px]:items-center justify-between">
                   <div>
                     <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                       Export workspace data
@@ -629,7 +637,7 @@ export function SettingsModal({
                   </button>
                 </div>
 
-                <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-col gap-2 @min-[450px]:flex-row @min-[450px]:items-center justify-between">
                   <div>
                     <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                       Clear chat history
@@ -646,7 +654,7 @@ export function SettingsModal({
                       setClearedNotice(true);
                       setTimeout(() => setClearedNotice(false), 2200);
                     }}
-                    className="h-9 px-3.5 rounded-xl border border-red-200 [[data-theme=dark]_&]:border-red-900/60 text-red-600 hover:bg-red-50 [[data-theme=dark]_&]:hover:bg-red-950/40 text-[13px] font-medium cursor-pointer"
+                    className="h-9 px-3.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-[13px] font-medium cursor-pointer"
                   >
                     {clearedNotice ? "Cleared" : "Delete all chats"}
                   </button>
@@ -657,35 +665,7 @@ export function SettingsModal({
             {/* TAB: ACCOUNT & BILLING */}
             {activeTab === "account" && (
               <>
-                <div className="flex items-center justify-between p-4 rounded-xl bg-[var(--bg-sidebar)] border border-[var(--border-hairline)]">
-                  <div className="flex items-center gap-3">
-                    <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#00D8FF] to-[#0055FF] text-white flex items-center justify-center text-[15px] font-semibold">
-                      {user.initials}
-                    </div>
-                    <div>
-                      <div className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                        {user.name}
-                      </div>
-                      <div className="text-[12.5px] text-[var(--ink-muted)]">
-                        {user.email}
-                      </div>
-                    </div>
-                  </div>
-                  <span className="px-2.5 py-1 rounded-full text-[12px] font-semibold bg-[var(--bg-active)] text-[#0066FF]">
-                    Aisod {user.plan}
-                  </span>
-                </div>
-
-                <div className="p-4 rounded-xl border border-[var(--border-hairline)] space-y-2">
-                  <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                    Included in Aisod Pro
-                  </div>
-                  <ul className="text-[13px] text-[var(--ink-secondary)] space-y-1">
-                    <li>• Unlimited Aisod 3A & Aisod 3A Uncensored conversations</li>
-                    <li>• Deep Think reasoning + live Document Canvas</li>
-                    <li>• Real-time Aisod 3A Voice sessions</li>
-                  </ul>
-                </div>
+                <PlanPanel user={user} key={user.id} />
 
                 <div className="p-4 rounded-xl border border-[var(--border-hairline)] space-y-1">
                   <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--ink-primary)]">
@@ -769,7 +749,7 @@ export function SettingsModal({
                     />
                   </div>
                   {onTestEmail && (
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
                         disabled={emailStatus === "sending"}
@@ -828,7 +808,7 @@ function ToggleSwitch({
       aria-checked={checked}
       onClick={() => onChange(!checked)}
       className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 cursor-pointer ${
-        checked ? "bg-[#0066FF]" : "bg-slate-300 [[data-theme=dark]_&]:bg-slate-700"
+        checked ? "bg-[#0066FF]" : "bg-slate-300"
       }`}
     >
       <span

@@ -16,6 +16,12 @@ export function supabase(): SupabaseClient {
   return client;
 }
 
+/** JSON headers plus the user's token, for calls to our own API routes. */
+export async function authJsonHeaders(): Promise<Record<string, string>> {
+  const token = await accessToken();
+  return { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+}
+
 export async function accessToken(): Promise<string | null> {
   const { data } = await supabase().auth.getSession();
   return data.session?.access_token ?? null;

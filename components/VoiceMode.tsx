@@ -98,7 +98,7 @@ export function VoiceMode({
           : "Your current 320ms voice budget is ambitious and solid. The biggest lever is streaming TTS on the first punctuation boundary rather than waiting for full sentences.";
       } else if (trimmed.toLowerCase().includes("pitch")) {
         reply =
-          "Lead with speed and clarity: Aisod 3A gives you flagship reasoning, an optional Uncensored mode, live code execution, and real-time voice in one calm workspace.";
+          "Lead with speed and clarity: Aisod 3A gives you flagship reasoning, an optional Abliterated mode, live code execution, and real-time voice in one calm workspace.";
       } else {
         reply = isUncensored
           ? `Got it—on "${trimmed}", let's skip the fluff. I've captured the core point and can drop it straight into your active chat or Document Canvas whenever you're ready.`

@@ -12,12 +12,25 @@ export function supabaseAdmin(): SupabaseClient {
   return admin;
 }
 
-/** Verify a user's access token and return their user id, or null. */
-export async function userIdFromToken(token: string | null | undefined): Promise<string | null> {
+/** Read the current account from Auth. Client profile fields never determine billing. */
+async function accountFromToken(token: string | null | undefined) {
   if (!token) return null;
   const { data, error } = await supabaseAdmin().auth.getUser(token);
   if (error || !data.user) return null;
-  return data.user.id;
+  return data.user;
+}
+
+export function accountFromRequest(req: Request) {
+  return accountFromToken(bearer(req));
+}
+
+export async function userIdFromToken(token: string | null | undefined): Promise<string | null> {
+  return (await accountFromToken(token))?.id ?? null;
+}
+
+/** The signed-in user's id from the request's bearer token, or null. */
+export async function requireUser(req: Request): Promise<string | null> {
+  return (await accountFromRequest(req))?.id ?? null;
 }
 
 export function bearer(req: Request): string | null {

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-server";
+import { reportFailure } from "@/lib/monitoring";
 import { normalizeEmail, OTP_COOKIE_NAME, OTP_LENGTH, verifyOtpChallenge } from "@/lib/otp-auth";
 
 export async function POST(req: NextRequest) {
@@ -33,6 +34,7 @@ export async function POST(req: NextRequest) {
   });
 
   if (error || !data?.properties?.hashed_token) {
+    await reportFailure("auth", "session", error, error?.status);
     const res = NextResponse.json(
       { error: error?.message || "Couldn't finish signing you in. Request a new code." },
       { status: 500 }
