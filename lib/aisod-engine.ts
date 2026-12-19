@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   responseStyle: "Balanced",
   allowModelImprovement: false,
   uncensoredConfirmed: true,
+  emailNotifications: true,
 };
 
 export const INITIAL_MEMORIES: MemoryItem[] = [];

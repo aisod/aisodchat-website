@@ -140,6 +140,7 @@ export interface AppSettings {
   responseStyle: "Balanced" | "Concise" | "Detailed" | "Technical";
   allowModelImprovement: boolean;
   uncensoredConfirmed: boolean;
+  emailNotifications?: boolean;
 }
 
 export interface ModelMeta {

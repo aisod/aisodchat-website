@@ -1,0 +1,61 @@
+import { NextRequest, NextResponse } from "next/server";
+import { sendResendEmail } from "@/lib/email";
+import {
+  buildOtpEmail,
+  checkSendCooldown,
+  createOtpChallenge,
+  normalizeEmail,
+  OTP_COOKIE_NAME,
+  OTP_TTL_MS,
+  recordSend,
+} from "@/lib/otp-auth";
+
+export async function POST(req: NextRequest) {
+  let body: { email?: unknown };
+  try {
+    body = (await req.json()) as { email?: unknown };
+  } catch {
+    return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
+  }
+
+  const email = normalizeEmail(body.email);
+  if (!email) {
+    return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+  }
+
+  const cooldown = checkSendCooldown(email);
+  if (!cooldown.ok) {
+    return NextResponse.json(
+      { error: `Please wait ${cooldown.retryAfterSec}s before requesting another code.` },
+      { status: 429 }
+    );
+  }
+
+  let challenge: ReturnType<typeof createOtpChallenge>;
+  try {
+    challenge = createOtpChallenge(email);
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Authentication service is not configured." },
+      { status: 500 }
+    );
+  }
+
+  const { subject, text, html } = buildOtpEmail(email, challenge.code, process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin);
+  const sent = await sendResendEmail({ to: email, subject, text, html });
+  if (!sent.ok) {
+    return NextResponse.json({ error: sent.error || "Couldn't send the sign-in code." }, { status: 502 });
+  }
+
+  recordSend(email);
+
+  const res = NextResponse.json({ ok: true });
+  res.cookies.set(OTP_COOKIE_NAME, challenge.cookieValue, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: Math.floor(OTP_TTL_MS / 1000),
+  });
+  return res;
+}

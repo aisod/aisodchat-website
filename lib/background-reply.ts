@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "./supabase-server";
 import { sendPushToUser } from "./push";
+import { sendNotificationEmailToUser } from "./email";
 
 /**
  * When the user leaves the app mid-reply (e.g. locks their iPhone), the chat route keeps going,
@@ -132,10 +133,15 @@ export async function finishInBackground(
     : result.image?.dataUrl
     ? "Your image is ready."
     : result.text.replace(/[#*_`>|\-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 140) || "Your reply is ready.";
-  await sendPushToUser(uid, {
-    title: row.title || "AisodChat",
-    body,
-    url: `/?thread=${encodeURIComponent(threadId)}`,
-    tag: `reply-${threadId}`,
-  });
+  const title = row.title || "AisodChat";
+  const url = `/?thread=${encodeURIComponent(threadId)}`;
+  await Promise.allSettled([
+    sendPushToUser(uid, {
+      title,
+      body,
+      url,
+      tag: `reply-${threadId}`,
+    }),
+    sendNotificationEmailToUser(uid, { title, body, url }),
+  ]);
 }

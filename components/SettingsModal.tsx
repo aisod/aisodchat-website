@@ -43,6 +43,7 @@ interface SettingsModalProps {
   onEnableNotifications?: () => void;
   onDisableNotifications?: () => void;
   onTestNotification?: () => void;
+  onTestEmail?: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 export type NotificationState =
@@ -84,10 +85,12 @@ export function SettingsModal({
   onEnableNotifications,
   onDisableNotifications,
   onTestNotification,
+  onTestEmail,
 }: SettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [previewPlaying, setPreviewPlaying] = useState<string | null>(null);
   const [clearedNotice, setClearedNotice] = useState(false);
+  const [emailStatus, setEmailStatus] = useState<"idle" | "sending" | "sent" | string>("idle");
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   if (!open) return null;
@@ -747,6 +750,49 @@ export function SettingsModal({
                     >
                       Send a test notification
                     </button>
+                  )}
+                </div>
+
+                <div className="p-4 rounded-xl border border-[var(--border-hairline)] space-y-2">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                        Email notifications
+                      </div>
+                      <p className="text-[12.5px] text-[var(--ink-muted)]">
+                        Email {user.email} when a long reply, document, or image finishes while you&apos;re away.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={settings.emailNotifications !== false}
+                      onChange={(v) => onUpdateSettings({ emailNotifications: v })}
+                    />
+                  </div>
+                  {onTestEmail && (
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={emailStatus === "sending"}
+                        onClick={async () => {
+                          setEmailStatus("sending");
+                          const res = await onTestEmail();
+                          setEmailStatus(res.ok ? "sent" : res.error || "Failed to send");
+                        }}
+                        className="h-8 px-3 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium cursor-pointer disabled:opacity-60"
+                      >
+                        {emailStatus === "sending" ? "Sending…" : "Send a test email"}
+                      </button>
+                      {emailStatus === "sent" && (
+                        <span className="text-[12.5px] text-emerald-600 font-medium">
+                          Sent to {user.email}
+                        </span>
+                      )}
+                      {emailStatus !== "idle" && emailStatus !== "sending" && emailStatus !== "sent" && (
+                        <span className="text-[12.5px] text-red-600 font-medium">
+                          {emailStatus}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
 

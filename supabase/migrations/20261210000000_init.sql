@@ -29,6 +29,8 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+
 -- Chats (messages stored as a JSON array; images live in Storage) -------------
 create table if not exists public.threads (
   id text primary key,
@@ -144,6 +146,12 @@ create policy "own images read" on storage.objects
 drop policy if exists "own images write" on storage.objects;
 create policy "own images write" on storage.objects
   for insert to authenticated
+  with check (bucket_id = 'chat-images' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+drop policy if exists "own images update" on storage.objects;
+create policy "own images update" on storage.objects
+  for update to authenticated
+  using (bucket_id = 'chat-images' and (storage.foldername(name))[1] = (select auth.uid())::text)
   with check (bucket_id = 'chat-images' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
 drop policy if exists "own images delete" on storage.objects;

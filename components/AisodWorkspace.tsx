@@ -238,7 +238,6 @@ export function AisodWorkspace() {
   const [uid, setUid] = useState<string | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>("off");
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [recovery, setRecovery] = useState(false);
   const [notifState, setNotifState] = useState<NotificationState>(initialNotificationState);
   const userRef = useRef(user);
 
@@ -409,7 +408,6 @@ export function AisodWorkspace() {
     };
     sb.auth.getSession().then(({ data }) => applySession(data.session));
     const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
-      if (event === "PASSWORD_RECOVERY") setRecovery(true);
       if (event === "INITIAL_SESSION") return;
       // Supabase recommends not awaiting other auth calls inside this callback
       setTimeout(() => applySession(session), 0);
@@ -556,8 +554,8 @@ export function AisodWorkspace() {
   }, []);
 
   // Screen 1: Authentication Gate (also renders immediately on SSR—never a blank white screen)
-  if (!hydrated || !user || recovery) {
-    return <AuthScreen recovery={recovery} onRecoveryDone={() => setRecovery(false)} />;
+  if (!hydrated || !user) {
+    return <AuthScreen />;
   }
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
@@ -1871,6 +1869,13 @@ export function AisodWorkspace() {
     if (!res.ok || !json.delivered) window.alert(json.error || "No device received it. Try turning notifications off and on again.");
   };
 
+  const handleTestEmail = async () => {
+    const token = await accessToken();
+    const res = await fetch("/api/email/test", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    return res.ok && json.ok ? { ok: true } : { ok: false, error: json.error || "Couldn't send email." };
+  };
+
   // Reply finished while the tab is in the background (app still open): show a local notification
   const notifyIfHidden = (threadId: string, text: string) => {
     if (document.visibilityState !== "hidden" || !("Notification" in window) || Notification.permission !== "granted") return;
@@ -2231,6 +2236,7 @@ export function AisodWorkspace() {
         onEnableNotifications={handleEnableNotifications}
         onDisableNotifications={handleDisableNotifications}
         onTestNotification={handleTestNotification}
+        onTestEmail={handleTestEmail}
       />
 
       {/* Cmd+K Search Modal */}

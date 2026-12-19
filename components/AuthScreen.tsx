@@ -1,43 +1,39 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AisodLogo } from "./AisodLogo";
-import { EyeIcon, EyeOffIcon, GoogleIcon } from "./Icons";
+import { GoogleIcon } from "./Icons";
 import { supabase } from "@/lib/supabase-client";
 
-function nameFromEmail(email: string) {
-  return email
-    .split("@")[0]
-    .replace(/[._-]+/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+const OTP_LENGTH = 6;
+const RESEND_COOLDOWN_SECONDS = 30;
+const EMPTY_DIGITS = () => Array<string>(OTP_LENGTH).fill("");
+
+function friendlyAuthError(error: { code?: string; message: string }) {
+  if (error.code === "otp_expired") return "That code is invalid or expired. Try again or request a new one.";
+  if (/rate limit|too many|for security purposes/i.test(error.message)) {
+    return "Too many attempts. Wait a minute and try again.";
+  }
+  if (/provider is not enabled/i.test(error.message)) return "Google sign-in isn't set up yet. Use email for now.";
+  return error.message;
 }
 
-interface AuthScreenProps {
-  /** Opened from a password-reset email: ask for a new password */
-  recovery?: boolean;
-  onRecoveryDone?: () => void;
-}
-
-function friendlyAuthError(message: string) {
-  if (/invalid login credentials/i.test(message)) return "Wrong email or password.";
-  if (/email not confirmed/i.test(message)) return "Confirm your email first — check your inbox for the link we sent.";
-  if (/already registered|already been registered/i.test(message)) return "An account with this email already exists. Sign in instead.";
-  if (/rate limit|too many/i.test(message)) return "Too many attempts. Wait a minute and try again.";
-  if (/provider is not enabled/i.test(message)) return "Google sign-in isn't set up yet. Use email for now.";
-  return message;
-}
-
-export function AuthScreen({ recovery = false, onRecoveryDone }: AuthScreenProps) {
-  const [step, setStep] = useState<"choose" | "email">(recovery ? "email" : "choose");
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
-  const [name, setName] = useState("");
+export function AuthScreen() {
+  const [step, setStep] = useState<"choose" | "email" | "code">("choose");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+  const [digits, setDigits] = useState<string[]>(EMPTY_DIGITS);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"send" | "verify" | null>(null);
   const [googleEnabled, setGoogleEnabled] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [shakeCount, setShakeCount] = useState(0);
+
+  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const lastAutoSubmittedRef = useRef<string | null>(null);
+
+  const code = digits.join("");
+  const isCodeComplete = digits.every((d) => d.length === 1);
 
   // Only show "Continue with Google" when it's switched on in Supabase Auth
   useEffect(() => {
@@ -50,71 +46,256 @@ export function AuthScreen({ recovery = false, onRecoveryDone }: AuthScreenProps
       .catch(() => {});
   }, []);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Countdown timer for resend button
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setTimeout(() => setResendCooldown((prev) => Math.max(0, prev - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
+  // Focus first OTP block when entering the code step
+  useEffect(() => {
+    if (step === "code") {
+      const id = window.requestAnimationFrame(() => inputRefs.current[0]?.focus());
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [step]);
+
+  const applyPastedText = useCallback((raw: string, startIndex = 0) => {
+    const pasted = raw.replace(/\D/g, "");
+    if (!pasted) return false;
+
     setError(null);
     setInfo(null);
-
-    if (recovery) {
-      if (password.length < 8) return setError("Use at least 8 characters.");
-      setBusy(true);
-      const { error: err } = await supabase().auth.updateUser({ password });
-      setBusy(false);
-      if (err) return setError(friendlyAuthError(err.message));
-      onRecoveryDone?.();
-      return;
-    }
-
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail)) {
-      setError("Enter a valid email address.");
-      return;
-    }
-    if (password.length < (mode === "signup" ? 8 : 1)) {
-      setError(mode === "signup" ? "Use at least 8 characters for your password." : "Enter your password.");
-      return;
-    }
-
-    setBusy(true);
-    try {
-      if (mode === "signup") {
-        const displayName = name.trim() || nameFromEmail(trimmedEmail);
-        const { data, error: err } = await supabase().auth.signUp({
-          email: trimmedEmail,
-          password,
-          options: { data: { name: displayName }, emailRedirectTo: window.location.origin },
-        });
-        if (err) return setError(friendlyAuthError(err.message));
-        // Supabase hides existing accounts behind an empty identities list
-        if (data.user && data.user.identities?.length === 0)
-          return setError("An account with this email already exists. Sign in instead.");
-        if (!data.session) {
-          setInfo(`We sent a confirmation link to ${trimmedEmail}. Open it to finish creating your account.`);
-          setMode("signin");
-          setPassword("");
+    lastAutoSubmittedRef.current = null;
+    const chars = pasted.slice(0, OTP_LENGTH).split("");
+    const startAt = chars.length >= OTP_LENGTH ? 0 : startIndex;
+    setDigits((prev) => {
+      const next = [...prev];
+      chars.forEach((ch, offset) => {
+        if (startAt + offset < OTP_LENGTH) {
+          next[startAt + offset] = ch;
         }
-        // With a session, the workspace's auth listener signs the user in.
-      } else {
-        const { error: err } = await supabase().auth.signInWithPassword({ email: trimmedEmail, password });
-        if (err) return setError(friendlyAuthError(err.message));
+      });
+      return next;
+    });
+    const nextFocus = Math.min(startAt + chars.length, OTP_LENGTH - 1);
+    inputRefs.current[nextFocus]?.focus();
+    return true;
+  }, []);
+
+  // Allow pasting the 6-digit code anywhere on the screen when on the code step
+  useEffect(() => {
+    if (step !== "code") return;
+    const onWindowPaste = (event: ClipboardEvent) => {
+      if (busy) return;
+      const target = event.target as HTMLElement | null;
+      if (target && inputRefs.current.includes(target as HTMLInputElement)) return;
+      const text = event.clipboardData?.getData("text") ?? "";
+      if (applyPastedText(text, 0)) {
+        event.preventDefault();
       }
-    } finally {
-      setBusy(false);
+    };
+    window.addEventListener("paste", onWindowPaste);
+    return () => window.removeEventListener("paste", onWindowPaste);
+  }, [step, busy, applyPastedText]);
+
+  const handlePasteFromClipboard = async () => {
+    if (busy) return;
+    setError(null);
+    setInfo(null);
+    try {
+      if (!navigator.clipboard?.readText) {
+        setInfo("Press Ctrl+V (or Cmd+V) to paste your 6-digit code.");
+        inputRefs.current[0]?.focus();
+        return;
+      }
+      const text = await navigator.clipboard.readText();
+      if (!applyPastedText(text, 0)) {
+        setError("No digits found on your clipboard. Copy the 6-digit code from your email first.");
+        inputRefs.current[0]?.focus();
+      }
+    } catch {
+      setInfo("Press Ctrl+V (or Cmd+V) to paste your 6-digit code.");
+      inputRefs.current[0]?.focus();
     }
   };
 
-  const handleForgot = async () => {
+  const verifyCode = useCallback(
+    async (token: string) => {
+      if (busy || token.length !== OTP_LENGTH) return;
+      setError(null);
+      setInfo(null);
+      setBusy("verify");
+      try {
+        const res = await fetch("/api/auth/otp/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, code: token }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          tokenHash?: string;
+          type?: "magiclink" | "email" | "signup";
+          error?: string;
+        };
+        if (!res.ok || !data.tokenHash) {
+          setError(data.error || "That code is invalid or expired. Try again or request a new one.");
+          setShakeCount((c) => c + 1);
+          window.requestAnimationFrame(() => inputRefs.current[OTP_LENGTH - 1]?.focus());
+          return;
+        }
+        const { error: err } = await supabase().auth.verifyOtp({
+          token_hash: data.tokenHash,
+          type: data.type || "magiclink",
+        });
+        if (err) {
+          setError(friendlyAuthError(err));
+          setShakeCount((c) => c + 1);
+          window.requestAnimationFrame(() => inputRefs.current[OTP_LENGTH - 1]?.focus());
+        }
+      } catch {
+        setError("Couldn't verify the code. Try again.");
+        setShakeCount((c) => c + 1);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [busy, email]
+  );
+
+  // Auto-submit once all 6 digits are entered
+  useEffect(() => {
+    if (step !== "code" || !isCodeComplete || busy) return;
+    if (lastAutoSubmittedRef.current === code) return;
+    lastAutoSubmittedRef.current = code;
+    void verifyCode(code);
+  }, [step, isCodeComplete, code, busy, verifyCode]);
+
+  const sendCode = async (resend = false) => {
+    if (busy) return;
     setError(null);
     setInfo(null);
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail.includes("@")) return setError("Type your email above first, then tap “Forgot password?”.");
-    setBusy(true);
-    const { error: err } = await supabase().auth.resetPasswordForEmail(trimmedEmail, {
-      redirectTo: window.location.origin,
+    setBusy("send");
+
+    const address = email.trim().toLowerCase();
+    try {
+      const res = await fetch("/api/auth/otp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: address }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        return setError(data.error || "Couldn't send a code. Try again.");
+      }
+      setEmail(address);
+      setDigits(EMPTY_DIGITS());
+      lastAutoSubmittedRef.current = null;
+      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+      setStep("code");
+      if (resend) {
+        setInfo("A new 6-digit code is on its way.");
+        window.requestAnimationFrame(() => inputRefs.current[0]?.focus());
+      }
+    } catch {
+      setError("Couldn't send a code. Try again.");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleDigitChange = (index: number, raw: string) => {
+    const cleaned = raw.replace(/\D/g, "");
+    setError(null);
+    lastAutoSubmittedRef.current = null;
+
+    if (!cleaned) {
+      setDigits((prev) => {
+        const next = [...prev];
+        next[index] = "";
+        return next;
+      });
+      return;
+    }
+
+    // Handle single digit vs OS autofill / multi-character input
+    if (cleaned.length === 1) {
+      setDigits((prev) => {
+        const next = [...prev];
+        next[index] = cleaned;
+        return next;
+      });
+      if (index < OTP_LENGTH - 1) {
+        inputRefs.current[index + 1]?.focus();
+      }
+      return;
+    }
+
+    const chars = cleaned.slice(0, OTP_LENGTH).split("");
+    const startAt = chars.length >= OTP_LENGTH ? 0 : index;
+    setDigits((prev) => {
+      const next = [...prev];
+      chars.forEach((ch, offset) => {
+        if (startAt + offset < OTP_LENGTH) {
+          next[startAt + offset] = ch;
+        }
+      });
+      return next;
     });
-    setBusy(false);
-    if (err) return setError(friendlyAuthError(err.message));
-    setInfo(`If an account exists for ${trimmedEmail}, a password reset link is on its way.`);
+    const nextFocus = Math.min(startAt + chars.length, OTP_LENGTH - 1);
+    inputRefs.current[nextFocus]?.focus();
+  };
+
+  const handleDigitKeyDown = (index: number, event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Backspace") {
+      event.preventDefault();
+      setError(null);
+      lastAutoSubmittedRef.current = null;
+      if (digits[index]) {
+        setDigits((prev) => {
+          const next = [...prev];
+          next[index] = "";
+          return next;
+        });
+      } else if (index > 0) {
+        setDigits((prev) => {
+          const next = [...prev];
+          next[index - 1] = "";
+          return next;
+        });
+        inputRefs.current[index - 1]?.focus();
+      }
+    } else if (event.key === "ArrowLeft" && index > 0) {
+      event.preventDefault();
+      inputRefs.current[index - 1]?.focus();
+    } else if (event.key === "ArrowRight" && index < OTP_LENGTH - 1) {
+      event.preventDefault();
+      inputRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleDigitPaste = (index: number, event: React.ClipboardEvent<HTMLInputElement>) => {
+    event.preventDefault();
+    const pasted = event.clipboardData.getData("text");
+    applyPastedText(pasted, index);
+  };
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    if (step === "email") {
+      await sendCode();
+      return;
+    }
+    if (!isCodeComplete) {
+      setError("Enter all 6 digits from your email.");
+      setShakeCount((c) => c + 1);
+      const firstEmpty = digits.findIndex((d) => !d);
+      if (firstEmpty >= 0) inputRefs.current[firstEmpty]?.focus();
+      return;
+    }
+    await verifyCode(code);
   };
 
   const handleGoogle = async () => {
@@ -123,7 +304,7 @@ export function AuthScreen({ recovery = false, onRecoveryDone }: AuthScreenProps
       provider: "google",
       options: { redirectTo: window.location.origin },
     });
-    if (err) setError(friendlyAuthError(err.message));
+    if (err) setError(friendlyAuthError(err));
   };
 
   return (
@@ -149,39 +330,31 @@ export function AuthScreen({ recovery = false, onRecoveryDone }: AuthScreenProps
 
       {/* Centered Auth Card / Flow */}
       <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-10">
-        <div className="w-full max-w-[360px] flex flex-col items-center">
+        <div className="w-full max-w-[384px] flex flex-col items-center">
           <AisodLogo size={48} className="mb-5" />
 
           <h1 className="text-[28px] font-semibold tracking-tight text-center text-[var(--ink-primary)]">
-            {recovery
-              ? "Choose a new password"
-              : step === "choose"
-              ? "Welcome to AisodChat"
-              : mode === "signin"
-              ? "Sign in with email"
-              : "Create your account"}
+            {step === "choose" ? "Welcome to AisodChat" : step === "email" ? "Continue with email" : "Check your inbox"}
           </h1>
-          <p className="mt-1.5 text-[14.5px] text-[var(--ink-muted)] text-center">
-            {recovery
-              ? "Enter a new password for your account."
-              : step === "choose"
+          <p className="mt-1.5 text-[14.5px] text-[var(--ink-muted)] text-center leading-relaxed">
+            {step === "choose"
               ? "Sign in or create an account to continue."
-              : mode === "signin"
-              ? "Enter your email and password to continue."
-              : "Set up your AisodChat account in seconds."}
+              : step === "email"
+                ? "We'll email you a 6-digit sign-in code."
+                : <>Enter the 6-digit code sent to <strong className="font-medium text-[var(--ink-primary)] break-all">{email}</strong></>}
           </p>
 
           {step === "choose" ? (
             <div className="mt-8 w-full space-y-3 animate-fade-up">
               {googleEnabled && (
-              <button
-                type="button"
-                onClick={handleGoogle}
-                className="w-full h-12 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-center gap-2.5 text-[14.5px] font-medium text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] cursor-pointer"
-              >
-                <GoogleIcon size={18} />
-                Continue with Google
-              </button>
+                <button
+                  type="button"
+                  onClick={handleGoogle}
+                  className="w-full h-12 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-center gap-2.5 text-[14.5px] font-medium text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] cursor-pointer"
+                >
+                  <GoogleIcon size={18} />
+                  Continue with Google
+                </button>
               )}
 
               <button
@@ -189,7 +362,6 @@ export function AuthScreen({ recovery = false, onRecoveryDone }: AuthScreenProps
                 onClick={() => {
                   setStep("email");
                   setError(null);
-                  setInfo(null);
                 }}
                 className="w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] [[data-theme=dark]_&]:bg-[#0066FF] [[data-theme=dark]_&]:hover:bg-[#0055DD] text-white text-[14.5px] font-medium transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
               >
@@ -208,131 +380,161 @@ export function AuthScreen({ recovery = false, onRecoveryDone }: AuthScreenProps
                 </svg>
                 Continue with email
               </button>
+              {error && <p className="text-[13px] text-red-600 font-medium" role="alert">{error}</p>}
             </div>
           ) : (
-            <form
-              onSubmit={handleSubmit}
-              className="mt-7 w-full space-y-3.5 animate-fade-up"
-            >
-              {!recovery && mode === "signup" && (
+            <form key={step} onSubmit={handleSubmit} className="mt-7 w-full space-y-4 animate-fade-up">
+              {step === "email" ? (
                 <div>
-                  <label className="block text-[13px] font-medium text-[var(--ink-primary)] mb-1.5">
-                    Full name
-                  </label>
+                  <label htmlFor="sign-in-email" className="block text-[13px] font-medium mb-1.5">Email</label>
                   <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Alex Morgan"
-                    className="w-full h-11 px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[#0066FF] focus:ring-2 focus:ring-[#0066FF]/15 transition-all"
+                    id="sign-in-email"
+                    autoFocus
+                    required
+                    type="email"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    disabled={Boolean(busy)}
+                    className="w-full h-12 px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[14.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[#0066FF] focus:ring-4 focus:ring-[#0066FF]/15 transition-all"
                   />
                 </div>
-              )}
-
-              {!recovery && (
-              <div>
-                <label className="block text-[13px] font-medium text-[var(--ink-primary)] mb-1.5">
-                  Email
-                </label>
-                <input
-                  autoFocus
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  autoComplete="email"
-                  className="w-full h-11 px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[#0066FF] focus:ring-2 focus:ring-[#0066FF]/15 transition-all"
-                />
-              </div>
-              )}
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-[13px] font-medium text-[var(--ink-primary)]">
-                    {recovery ? "New password" : "Password"}
-                  </label>
-                  {!recovery && mode === "signin" && (
+              ) : (
+                <div className="space-y-2">
+                  <div
+                    key={shakeCount}
+                    role="group"
+                    aria-label="6-digit verification code"
+                    className={`flex items-center justify-center gap-2 sm:gap-2.5 ${shakeCount > 0 && error ? "animate-otp-shake" : ""}`}
+                  >
+                    {digits.map((digit, index) => (
+                      <React.Fragment key={index}>
+                        {index === 3 && (
+                          <span
+                            aria-hidden="true"
+                            className="w-2 h-[2px] rounded-full bg-[var(--border-strong)] shrink-0"
+                          />
+                        )}
+                        <input
+                          ref={(el) => {
+                            inputRefs.current[index] = el;
+                          }}
+                          id={index === 0 ? "sign-in-code" : undefined}
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={OTP_LENGTH}
+                          autoComplete={index === 0 ? "one-time-code" : "off"}
+                          aria-label={`Digit ${index + 1} of ${OTP_LENGTH}`}
+                          value={digit}
+                          disabled={Boolean(busy)}
+                          onChange={(e) => handleDigitChange(index, e.target.value)}
+                          onKeyDown={(e) => handleDigitKeyDown(index, e)}
+                          onPaste={(e) => handleDigitPaste(index, e)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          className={[
+                            "w-11 h-[54px] sm:w-12 sm:h-[56px] rounded-xl text-center text-[22px] font-semibold tabular-nums",
+                            "bg-[var(--bg-elevated)] text-[var(--ink-primary)] caret-[#0066FF]",
+                            "border-[1.5px] outline-none shadow-[0_1px_2px_rgba(15,23,42,0.04)]",
+                            "disabled:opacity-60 disabled:cursor-wait",
+                            error
+                              ? "border-red-500/80 ring-4 ring-red-500/12"
+                              : digit
+                                ? "border-[var(--ink-primary)]/30 bg-[var(--bg-elevated)] focus:border-[#0066FF] focus:ring-4 focus:ring-[#0066FF]/15"
+                                : "border-[var(--border-strong)] hover:border-[var(--ink-faint)] focus:border-[#0066FF] focus:ring-4 focus:ring-[#0066FF]/15",
+                          ].join(" ")}
+                        />
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  <div className="flex items-center justify-center pt-1">
                     <button
                       type="button"
-                      onClick={handleForgot}
-                      className="text-[12.5px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                      disabled={Boolean(busy)}
+                      onClick={() => void handlePasteFromClipboard()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)] px-3 py-1 text-[12.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
                     >
-                      Forgot password?
+                      <svg
+                        width={13}
+                        height={13}
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+                        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                      </svg>
+                      Paste code
                     </button>
-                  )}
+                  </div>
                 </div>
-                <div className="relative">
-                  <input
-                    type={showPassword ? "text" : "password"}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    autoComplete={
-                      mode === "signin" && !recovery ? "current-password" : "new-password"
-                    }
-                    className="w-full h-11 pl-3.5 pr-10 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[#0066FF] focus:ring-2 focus:ring-[#0066FF]/15 transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((s) => !s)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ink-faint)] hover:text-[var(--ink-secondary)] cursor-pointer"
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                  >
-                    {showPassword ? <EyeOffIcon /> : <EyeIcon />}
-                  </button>
-                </div>
-              </div>
-
-              {error && (
-                <p className="text-[13px] text-red-600 font-medium">{error}</p>
               )}
 
+              {error && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-500/20 bg-red-500/[0.06] px-3.5 py-2.5 text-[13px] text-red-600 [[data-theme=dark]_&]:text-red-400 font-medium text-center"
+                >
+                  {error}
+                </div>
+              )}
               {info && (
-                <p className="text-[13px] text-[#0066FF] font-medium" role="status">
+                <div
+                  role="status"
+                  className="rounded-xl border border-[#0066FF]/20 bg-[#0066FF]/[0.06] px-3.5 py-2.5 text-[13px] text-[#0066FF] [[data-theme=dark]_&]:text-[#4DA3FF] font-medium text-center"
+                >
                   {info}
-                </p>
+                </div>
               )}
 
               <button
                 type="submit"
-                disabled={busy}
-                className="disabled:opacity-60 disabled:cursor-wait w-full h-11 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] [[data-theme=dark]_&]:bg-[#0066FF] [[data-theme=dark]_&]:hover:bg-[#0055DD] text-white text-[14px] font-medium transition-colors cursor-pointer"
+                disabled={Boolean(busy) || (step === "code" && !isCodeComplete)}
+                className="disabled:opacity-50 disabled:cursor-not-allowed w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] [[data-theme=dark]_&]:bg-[#0066FF] [[data-theme=dark]_&]:hover:bg-[#0055DD] text-white text-[14.5px] font-medium transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
-                {busy
-                  ? "Please wait…"
-                  : recovery
-                  ? "Save new password"
-                  : mode === "signin"
-                  ? "Sign in"
-                  : "Create account"}
+                {busy && (
+                  <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                )}
+                {busy === "send"
+                  ? "Sending code…"
+                  : busy === "verify"
+                    ? "Verifying…"
+                    : step === "email"
+                      ? "Send code"
+                      : "Verify and sign in"}
               </button>
 
-              {!recovery && (
-              <div className="pt-2 flex items-center justify-between text-[13px] text-[var(--ink-muted)]">
+              <div className="pt-1 flex items-center justify-between text-[13px] text-[var(--ink-muted)]">
                 <button
                   type="button"
+                  disabled={Boolean(busy)}
                   onClick={() => {
-                    setStep("choose");
+                    setStep(step === "code" ? "email" : "choose");
+                    setDigits(EMPTY_DIGITS());
+                    lastAutoSubmittedRef.current = null;
                     setError(null);
                     setInfo(null);
                   }}
-                  className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                  className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-60"
                 >
-                  ← Other options
+                  {step === "code" ? "← Change email" : "← Other options"}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode((m) => (m === "signin" ? "signup" : "signin"));
-                    setError(null);
-                    setInfo(null);
-                  }}
-                  className="text-[#0066FF] hover:underline font-medium cursor-pointer"
-                >
-                  {mode === "signin" ? "Create account" : "Sign in instead"}
-                </button>
+                {step === "code" && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busy) || resendCooldown > 0}
+                    onClick={() => void sendCode(true)}
+                    className="text-[#0066FF] hover:underline font-medium cursor-pointer disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed"
+                  >
+                    {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
+                  </button>
+                )}
               </div>
-              )}
             </form>
           )}
         </div>
