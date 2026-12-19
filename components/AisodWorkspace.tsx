@@ -280,6 +280,10 @@ export function AisodWorkspace() {
   } | null>(null);
   const pendingDeleteTimerRef = useRef<number | null>(null);
   const [uid, setUid] = useState<string | null>(null);
+  const [adminUid, setAdminUid] = useState<string | null>(null);
+  const isAdmin = Boolean(uid && adminUid === uid);
+  const [maintenanceBanner, setMaintenanceBanner] = useState("");
+  const [dismissedBanner, setDismissedBanner] = useState("");
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>("off");
   const [syncError, setSyncError] = useState<string | null>(null);
   const [notifState, setNotifState] = useState<NotificationState>(initialNotificationState);
@@ -323,6 +327,38 @@ export function AisodWorkspace() {
   useEffect(() => {
     speechLangRef.current = speechLocale(settings.language);
   }, [settings.language]);
+
+  // Public runtime status (maintenance notice)
+  useEffect(() => {
+    let active = true;
+    fetch("/api/status", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { maintenanceBanner?: string } | null) => {
+        if (active && typeof data?.maintenanceBanner === "string") {
+          setMaintenanceBanner(data.maintenanceBanner.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Subtle sidebar admin link only for authorized admins
+  useEffect(() => {
+    if (!uid) return;
+    let active = true;
+    authJsonHeaders()
+      .then((headers) => fetch("/api/admin/me", { headers, cache: "no-store" }))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { isAdmin?: boolean } | null) => {
+        if (active) setAdminUid(data?.isAdmin ? uid : null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [uid]);
   const sendVoiceTurnRef = useRef<(spokenText: string) => void>(() => {});
   const handleSendMessageRef = useRef<
     (text: string, attachments: AttachmentItem[]) => void
@@ -2522,6 +2558,7 @@ export function AisodWorkspace() {
           setSettingsOpen(true);
         }}
         user={user}
+        isAdmin={isAdmin}
       />
 
       {/* Main Content Shell (Single Pane OR Split-Screen with Document Canvas) */}
@@ -2534,6 +2571,25 @@ export function AisodWorkspace() {
               : "flex-1"
           }`}
         >
+          {maintenanceBanner && maintenanceBanner !== dismissedBanner && (
+            <div
+              role="status"
+              className="px-4 py-2 bg-[#eaf2ff] border-b border-[#bfdbfe] text-[#0f172a] text-[13px] flex items-center justify-between gap-3 shrink-0"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="size-2 rounded-full bg-[#0066FF] shrink-0" />
+                <span className="truncate font-medium">{maintenanceBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDismissedBanner(maintenanceBanner)}
+                aria-label="Dismiss notice"
+                className="p-1 rounded-md text-[#475569] hover:text-[#0f172a] hover:bg-white/60 transition-colors cursor-pointer shrink-0"
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          )}
           {/* Top Bar — seamless on New Chat, subtle hairline when viewing active thread */}
           <header
             className={`min-h-14 py-2 px-2 @lg:px-5 flex flex-wrap items-center gap-x-1 gap-y-1.5 @lg:gap-x-2 shrink-0 bg-[var(--bg-canvas)] ${

@@ -9,6 +9,7 @@ export type Usage = Record<Metric, number>;
 export interface PlanSummary {
   plan: Plan;
   used: Usage;
+  limits?: Usage;
   resetsAt: string;
   canUpgrade: boolean;
   canManage: boolean;

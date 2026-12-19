@@ -43,18 +43,28 @@ function customerId(user: User): string | undefined {
   if (typeof value === "string" && /^cus_[A-Za-z0-9]+$/.test(value)) return value;
 }
 
+export function isCompedPro(user: User): boolean {
+  const until = user.app_metadata?.comp_pro_until;
+  if (typeof until !== "string" || !until) return false;
+  if (until === "forever") return true;
+  const ts = Date.parse(until);
+  return Number.isFinite(ts) && ts > Date.now();
+}
+
 // Check Stripe directly, so redirects, cached tokens and webhook delivery never grant access.
 export async function subscription(user: User): Promise<{ plan: Plan; canManage: boolean }> {
+  const comped = isCompedPro(user);
   const customer = customerId(user);
-  if (!customer) return { plan: "Free", canManage: false };
+  if (!customer) return { plan: comped ? "Pro" : "Free", canManage: false };
   if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_PRO_PRICE_ID) {
+    if (comped) return { plan: "Pro", canManage: false };
     throw new Error("Missing billing configuration");
   }
   const { data } = await stripe<{ data: Subscription[] }>(`subscriptions?customer=${customer}&limit=100`);
   const relevant = data.filter((s) => s.items.data.some(({ price }) => price.id === process.env.STRIPE_PRO_PRICE_ID));
   const active = relevant.some((s) => s.status === "active" || s.status === "trialing");
   return {
-    plan: active ? "Pro" : "Free",
+    plan: active || comped ? "Pro" : "Free",
     canManage: billingEnabled() && relevant.some((s) => !["canceled", "incomplete_expired"].includes(s.status)),
   };
 }

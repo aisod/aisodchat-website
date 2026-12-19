@@ -7,6 +7,7 @@ import { accountFromRequest } from "@/lib/supabase-server";
 import { checkUsage } from "@/lib/usage";
 import { reportFailure } from "@/lib/monitoring";
 import { readVeniceImages } from "@/lib/venice-image";
+import { getAppConfig } from "@/lib/admin-config";
 
 const VENICE_CHAT_URL = "https://api.venice.ai/api/v1/chat/completions";
 const VENICE_IMAGE_GENERATE_URL = "https://api.venice.ai/api/v1/image/generate";
@@ -254,7 +255,7 @@ async function executeVeniceImageTool(params: {
   }
 }
 
-function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User): Response {
+function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User, imagesEnabled = true): Response {
   const encoder = new TextEncoder();
   const isUncensored = body.modelId === "aisod-3a-uncensored";
   const veniceModel = isUncensored
@@ -339,7 +340,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User
       }
 
       const allowMemory = Boolean(body.memoryEnabled) && !body.isPrivate;
-      const tools: unknown[] = [...IMAGE_TOOLS, DOCUMENT_TOOL];
+      const tools: unknown[] = imagesEnabled ? [...IMAGE_TOOLS, DOCUMENT_TOOL] : [DOCUMENT_TOOL];
       if (allowMemory) tools.push(MEMORY_TOOL);
 
       const systemParts = [
@@ -746,6 +747,10 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User
             (c) => c.name === "generate_image" || c.name === "edit_image"
           );
           if (imageCall) {
+            if (!imagesEnabled) {
+              send({ type: "image_error", error: "Image generation is temporarily paused." });
+              break;
+            }
             const editing = imageCall.name === "edit_image" && hasPreviousImage;
             const blocked = await checkUsage(user, "images", imageCount(body.imageOptions, editing));
             if (blocked) {
@@ -834,9 +839,17 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "Chat is temporarily unavailable." }, { status: 503 });
   }
 
+  const config = await getAppConfig();
+  if (body.modelId === "aisod-3a-uncensored" && !config.abliteratedEnabled) {
+    return Response.json({ error: "Aisod 3A Abliterated is temporarily paused." }, { status: 503 });
+  }
+
   const directImage = body.attachedImageDataUrl || body.forceImageMode;
+  if (directImage && !config.imagesEnabled) {
+    return Response.json({ error: "Image generation is temporarily paused." }, { status: 503 });
+  }
   const blocked = directImage
     ? await checkUsage(user, "images", imageCount(body.imageOptions, Boolean(body.attachedImageDataUrl)))
     : await checkUsage(user, "messages");
-  return blocked ?? streamVeniceWithTools(body, veniceKey, user);
+  return blocked ?? streamVeniceWithTools(body, veniceKey, user, config.imagesEnabled);
 }

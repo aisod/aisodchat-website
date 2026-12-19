@@ -1,6 +1,7 @@
 import type { User } from "@supabase/supabase-js";
+import { getAppConfig } from "./admin-config";
 import { subscription } from "./billing";
-import { DAILY_LIMITS, type Metric, type Usage } from "./plans";
+import { type Metric, type Usage } from "./plans";
 import { supabaseAdmin } from "./supabase-server";
 import { reportFailure } from "./monitoring";
 
@@ -19,6 +20,22 @@ function localUsage(uid: string) {
   return counters.get(key)!;
 }
 
+export function readAllLocalUsage(): Map<string, Usage> {
+  const prefix = `${utcDay()}:`;
+  const result = new Map<string, Usage>();
+  for (const [key, usage] of dev.aisodCounters ?? []) {
+    if (key.startsWith(prefix)) result.set(key.slice(prefix.length), { ...usage });
+  }
+  return result;
+}
+
+export async function resetUserUsage(uid: string): Promise<void> {
+  const key = `${utcDay()}:${uid}`;
+  dev.aisodCounters?.delete(key);
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY) return;
+  await supabaseAdmin().from("ai_usage").delete().eq("user_id", uid).eq("day", utcDay());
+}
+
 export async function readUsage(uid: string): Promise<Usage> {
   if (preview) return localUsage(uid);
   const { data, error } = await supabaseAdmin().from("ai_usage")
@@ -32,8 +49,8 @@ export async function readUsage(uid: string): Promise<Usage> {
 // Count accepted attempts before contacting the provider, even if the client disconnects.
 export async function checkUsage(user: User, metric: Metric, units = 1): Promise<Response | null> {
   try {
-    const { plan } = await subscription(user);
-    const limit = DAILY_LIMITS[plan][metric];
+    const [{ plan }, config] = await Promise.all([subscription(user), getAppConfig()]);
+    const limit = config.limits[plan][metric];
     if (preview) {
       const counts = localUsage(user.id);
       if (counts[metric] + units <= limit) {

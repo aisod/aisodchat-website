@@ -1,3 +1,5 @@
+import { persistSystemError } from "./admin-config";
+
 // Pass only fixed operation names or framework route patterns. Raw exception text,
 // request URLs, headers, and bodies may contain prompts, sign-in codes or share IDs.
 export async function reportFailure(area: string, operation: string, error?: unknown, status?: number) {
@@ -8,6 +10,7 @@ export async function reportFailure(area: string, operation: string, error?: unk
   const eventId = crypto.randomUUID().replaceAll("-", "");
   const message = `AisodChat ${area} · ${route} · ${kind}`;
   console.error(JSON.stringify({ event: "aisod_error", eventId, ...tags }));
+  void persistSystemError({ area, operation: route, kind, status: status ?? null });
 
   const dsn = process.env.SENTRY_DSN;
   if (!dsn) return;

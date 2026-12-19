@@ -20,7 +20,12 @@ Object.assign(process.env, {
   NEXT_PUBLIC_APP_URL: "https://app.test", SENTRY_DSN: "",
 });
 
-const account = { id: "47c28be9-2630-496f-8a8c-d993dae454dc", email: "test@example.com", app_metadata: {}, user_metadata: { plan: "Pro" } };
+const account = { id: "47c28be9-2630-496f-8a8c-d993dae454dc", email: "test@example.com", app_metadata: {}, user_metadata: { plan: "Pro", role: "admin" }, created_at: "2026-12-01T00:00:00Z" };
+const otherAccount = { id: "11111111-2222-4333-8444-555555555555", email: "member@example.com", app_metadata: {}, user_metadata: { full_name: "Member User" }, created_at: "2026-12-01T00:00:00Z" };
+let activeAccount = account;
+let appConfigRow = null;
+const auditRows = [];
+const deletedStoragePaths = [];
 const calls = [];
 let reserve = 1;
 let subscriptions = [];
@@ -38,12 +43,55 @@ globalThis.fetch = async (input, init) => {
   const { hostname, pathname } = new URL(req.url);
   const raw = await req.text();
   const body = raw.startsWith("{") && hostname !== "errors.test" ? JSON.parse(raw) : raw;
-  calls.push({ hostname, pathname, body, headers: req.headers });
+  calls.push({ hostname, pathname, method: req.method, body, headers: req.headers });
   if (hostname === "db.test") {
-    if (pathname === "/auth/v1/user") return Response.json(account);
-    if (pathname.startsWith("/auth/v1/admin/users/")) return Response.json(account);
+    if (pathname === "/auth/v1/user") return Response.json(activeAccount);
+    if (pathname === "/auth/v1/admin/users" && req.method === "GET") {
+      return Response.json({ users: [account, otherAccount] });
+    }
+    if (pathname.startsWith("/auth/v1/admin/users/")) {
+      const targetId = pathname.split("/").pop();
+      const target = targetId === otherAccount.id ? otherAccount : targetId === account.id ? account : null;
+      if (!target) return Response.json({ message: "Not found" }, { status: 404 });
+      if (req.method === "PUT") {
+        if (body?.app_metadata) target.app_metadata = body.app_metadata;
+        if (body?.ban_duration === "none") target.banned_until = null;
+        else if (body?.ban_duration) target.banned_until = "2099-01-01T00:00:00Z";
+      }
+      return Response.json({ user: target, ...target });
+    }
     if (pathname === "/rest/v1/rpc/take_ai_usage") return Response.json(reserve);
-    if (pathname === "/rest/v1/ai_usage") return Response.json([{ metric: "voice", used: 2 }]);
+    if (pathname === "/rest/v1/ai_usage") {
+      if (req.method === "DELETE") return new Response(null, { status: 204 });
+      return Response.json([{ user_id: account.id, day: new Date().toISOString().slice(0, 10), metric: "voice", used: 2 }]);
+    }
+    if (pathname === "/rest/v1/app_config") {
+      if (req.method === "POST") {
+        appConfigRow = body;
+        return Response.json([body], { status: 201 });
+      }
+      if (!appConfigRow) return Response.json(null, { status: 200 });
+      return Response.json(appConfigRow);
+    }
+    if (pathname === "/rest/v1/admin_audit_log") {
+      if (req.method === "POST") {
+        auditRows.unshift({ id: auditRows.length + 1, created_at: new Date().toISOString(), ...body });
+        return Response.json([auditRows[0]], { status: 201 });
+      }
+      return Response.json(auditRows);
+    }
+    if (pathname === "/rest/v1/system_errors") {
+      if (req.method === "POST") return Response.json([body], { status: 201 });
+      return Response.json([]);
+    }
+    if (pathname === "/rest/v1/threads") return Response.json([{ user_id: account.id, model_id: "aisod-3a" }]);
+    if (pathname === "/rest/v1/documents") return Response.json([]);
+    if (pathname === "/rest/v1/profiles") return Response.json([]);
+    if (pathname === "/storage/v1/object/list/chat-images") return Response.json([]);
+    if (pathname === "/storage/v1/object/chat-images" && req.method === "DELETE") {
+      if (Array.isArray(body?.prefixes)) deletedStoragePaths.push(...body.prefixes);
+      return Response.json([]);
+    }
   }
   if (hostname === "api.stripe.com") {
     if (pathname === "/v1/subscriptions") return Response.json({ data: subscriptions });
@@ -392,4 +440,247 @@ test("remove-background validates input, enforces image quota, rejects flagged o
 test("upscale rejects non-chat-images storage paths", async () => {
   const res = await upscale.POST(request({ image: "https://db.test/storage/v1/object/public/other/a.png" }));
   assert.equal(res.status, 400);
+});
+
+const adminMe = await import("../app/api/admin/me/route.ts");
+const adminOverview = await import("../app/api/admin/overview/route.ts");
+const adminUsers = await import("../app/api/admin/users/route.ts");
+const adminUserAction = await import("../app/api/admin/users/[id]/route.ts");
+const adminConfig = await import("../app/api/admin/config/route.ts");
+const adminHealth = await import("../app/api/admin/health/route.ts");
+const adminShares = await import("../app/api/admin/shares/route.ts");
+const adminAudit = await import("../app/api/admin/audit/route.ts");
+const statusRoute = await import("../app/api/status/route.ts");
+const otpSend = await import("../app/api/auth/otp/send/route.ts");
+const { clearConfigCache } = await import("../lib/admin-config.ts");
+const { clearAdminDataCache } = await import("../lib/admin-data.ts");
+const { NextRequest } = await import("next/server");
+
+const nextReq = (url, { method = "GET", body, token = "test" } = {}) =>
+  new NextRequest(url, {
+    method,
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+
+test("admin APIs enforce server-side admin auth and ignore spoofed user_metadata.role", async () => {
+  process.env.ADMIN_EMAILS = "";
+  account.app_metadata = {};
+  activeAccount = account; // has user_metadata.role = "admin", must NOT be trusted
+
+  // Unauthenticated -> 401
+  assert.equal((await adminMe.GET(nextReq("https://app.test/api/admin/me", { token: "" }))).status, 401);
+  assert.equal((await adminOverview.GET(nextReq("https://app.test/api/admin/overview", { token: "" }))).status, 401);
+
+  // Authenticated non-admin -> me returns isAdmin:false, protected endpoints return 403
+  const meRes = await adminMe.GET(nextReq("https://app.test/api/admin/me"));
+  assert.equal(meRes.status, 200);
+  assert.equal((await meRes.json()).isAdmin, false);
+
+  for (const [fn, url, method] of [
+    [adminOverview.GET, "https://app.test/api/admin/overview", "GET"],
+    [adminUsers.GET, "https://app.test/api/admin/users", "GET"],
+    [adminConfig.GET, "https://app.test/api/admin/config", "GET"],
+    [adminConfig.PATCH, "https://app.test/api/admin/config", "PATCH"],
+    [adminHealth.GET, "https://app.test/api/admin/health", "GET"],
+    [adminShares.GET, "https://app.test/api/admin/shares", "GET"],
+    [adminAudit.GET, "https://app.test/api/admin/audit", "GET"],
+  ]) {
+    assert.equal((await fn(nextReq(url, { method, body: method === "PATCH" ? {} : undefined }))).status, 403);
+  }
+
+  // Authorized via ADMIN_EMAILS -> 200
+  process.env.ADMIN_EMAILS = "test@example.com";
+  assert.equal((await (await adminMe.GET(nextReq("https://app.test/api/admin/me"))).json()).isAdmin, true);
+  const ovRes = await adminOverview.GET(nextReq("https://app.test/api/admin/overview?refresh=1"));
+  assert.equal(ovRes.status, 200);
+  const ov = await ovRes.json();
+  assert.equal(ov.kpis.totalUsers, 2);
+
+  // Authorized via app_metadata.role = "admin" even when ADMIN_EMAILS empty
+  process.env.ADMIN_EMAILS = "";
+  account.app_metadata.role = "admin";
+  assert.equal((await (await adminMe.GET(nextReq("https://app.test/api/admin/me"))).json()).isAdmin, true);
+  assert.equal((await adminHealth.GET(nextReq("https://app.test/api/admin/health?refresh=1"))).status, 200);
+});
+
+test("admin config switches and dynamic limits enforce immediately across chat, image, otp and status", async () => {
+  account.app_metadata = { role: "admin" };
+  activeAccount = account;
+  clearConfigCache();
+  clearAdminDataCache();
+  subscriptions = [];
+
+  // Update limits, pause abliterated & images & signups, set maintenance banner
+  const patchRes = await adminConfig.PATCH(
+    nextReq("https://app.test/api/admin/config", {
+      method: "PATCH",
+      body: {
+        signupsEnabled: false,
+        imagesEnabled: false,
+        abliteratedEnabled: false,
+        maintenanceBanner: "Scheduled maintenance at 02:00 UTC.",
+        limits: { Free: { messages: 55, images: 7 } },
+      },
+    })
+  );
+  assert.equal(patchRes.status, 200);
+  const saved = await patchRes.json();
+  assert.equal(saved.limits.Free.messages, 55);
+  assert.equal(saved.limits.Free.images, 7);
+
+  // Public /api/status exposes banner + flags
+  const statusData = await (await statusRoute.GET()).json();
+  assert.equal(statusData.maintenanceBanner, "Scheduled maintenance at 02:00 UTC.");
+  assert.equal(statusData.imagesEnabled, false);
+  assert.equal(statusData.abliteratedEnabled, false);
+  assert.equal(statusData.signupsEnabled, false);
+
+  // Billing returns updated limits
+  const billData = await (await billing.GET(request())).json();
+  assert.equal(billData.limits.messages, 55);
+  assert.equal(billData.limits.images, 7);
+
+  // Abliterated chat blocked with 503; standard chat still works with new limit 55
+  assert.equal((await chat.POST(request({ prompt: "hi", modelId: "aisod-3a-uncensored" }))).status, 503);
+  reserve = 1;
+  const stdChat = await chat.POST(request({ prompt: "hi", modelId: "aisod-3a" }));
+  assert.equal(stdChat.status, 200);
+  await stdChat.text();
+  assert.equal(charge().p_limit, 55);
+
+  // Image mode, upscale, remove-background all blocked with 503 when imagesEnabled=false
+  assert.equal((await chat.POST(request({ prompt: "cat", forceImageMode: true }))).status, 503);
+  assert.equal((await upscale.POST(request({ image: "data:image/png;base64,AAAA" }))).status, 503);
+  assert.equal((await removeBg.POST(new Request("https://app.test/api/remove-background", {
+    method: "POST",
+    headers: { authorization: "Bearer test" },
+    body: edited,
+  }))).status, 503);
+
+  // New signups paused blocks unknown email with 403
+  const otpBlocked = await otpSend.POST(
+    nextReq("https://app.test/api/auth/otp/send", {
+      method: "POST",
+      token: "",
+      body: { email: "brandnew@example.com" },
+    })
+  );
+  assert.equal(otpBlocked.status, 403);
+
+  // Restore defaults cleanly
+  await adminConfig.PATCH(
+    nextReq("https://app.test/api/admin/config", {
+      method: "PATCH",
+      body: {
+        signupsEnabled: true,
+        imagesEnabled: true,
+        abliteratedEnabled: true,
+        maintenanceBanner: "",
+        limits: { Free: { messages: 30, images: 4 }, Pro: { messages: 300, images: 40 } },
+      },
+    })
+  );
+});
+
+test("admin user actions enforce comp Pro, instant suspension, force sign-out, quota reset, share revoke and audit trail", async () => {
+  account.app_metadata = { role: "admin" };
+  otherAccount.app_metadata = {};
+  otherAccount.banned_until = null;
+  activeAccount = account;
+  subscriptions = [];
+  clearConfigCache();
+  clearAdminDataCache();
+
+  // Cannot self-suspend or self-force-sign-out
+  assert.equal(
+    (await adminUserAction.POST(
+      nextReq(`https://app.test/api/admin/users/${account.id}`, { method: "POST", body: { action: "suspend", suspended: true } }),
+      { params: Promise.resolve({ id: account.id }) }
+    )).status,
+    400
+  );
+  assert.equal(
+    (await adminUserAction.POST(
+      nextReq(`https://app.test/api/admin/users/${account.id}`, { method: "POST", body: { action: "sign_out" } }),
+      { params: Promise.resolve({ id: account.id }) }
+    )).status,
+    400
+  );
+
+  // Grant Comp Pro (30d) to member -> immediately gets Pro limits
+  const compRes = await adminUserAction.POST(
+    nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "comp_pro", days: 30 } }),
+    { params: Promise.resolve({ id: otherAccount.id }) }
+  );
+  assert.equal(compRes.status, 200);
+  activeAccount = otherAccount;
+  const memberBill = await (await billing.GET(request())).json();
+  assert.equal(memberBill.plan, "Pro");
+  assert.equal(memberBill.limits.messages, 300);
+
+  // Force sign-out invalidates older JWT iat immediately
+  activeAccount = account;
+  const signOutRes = await adminUserAction.POST(
+    nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "sign_out" } }),
+    { params: Promise.resolve({ id: otherAccount.id }) }
+  );
+  assert.equal(signOutRes.status, 200);
+  const oldJwt = `eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ iat: Math.floor(Date.now() / 1000) - 300 })).toString("base64url")}.sig`;
+  activeAccount = otherAccount;
+  assert.equal(
+    (await billing.GET(new Request("https://app.test/api/billing", { headers: { authorization: `Bearer ${oldJwt}` } }))).status,
+    401
+  );
+
+  // Suspend member -> immediately blocked from chat with 401
+  activeAccount = account;
+  const suspRes = await adminUserAction.POST(
+    nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "suspend", suspended: true } }),
+    { params: Promise.resolve({ id: otherAccount.id }) }
+  );
+  assert.equal(suspRes.status, 200);
+  activeAccount = otherAccount;
+  assert.equal((await chat.POST(request({ prompt: "am i blocked?" }))).status, 401);
+
+  // Unsuspend + reset quota + revoke share
+  activeAccount = account;
+  assert.equal(
+    (await adminUserAction.POST(
+      nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "suspend", suspended: false } }),
+      { params: Promise.resolve({ id: otherAccount.id }) }
+    )).status,
+    200
+  );
+  assert.equal(
+    (await adminUserAction.POST(
+      nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "reset_quota" } }),
+      { params: Promise.resolve({ id: otherAccount.id }) }
+    )).status,
+    200
+  );
+
+  // Revoke public share link
+  assert.equal(
+    (await adminShares.DELETE(nextReq("https://app.test/api/admin/shares", { method: "DELETE", body: { id: "bad-id" } }))).status,
+    400
+  );
+  const validShareId = `${otherAccount.id}.abcd1234efgh5678`;
+  const delShare = await adminShares.DELETE(
+    nextReq("https://app.test/api/admin/shares", { method: "DELETE", body: { id: validShareId } })
+  );
+  assert.equal(delShare.status, 200);
+  assert.ok(deletedStoragePaths.includes(`${otherAccount.id}/shares/abcd1234efgh5678.json`));
+
+  // Audit log recorded every action
+  const auditRes = await adminAudit.GET(nextReq("https://app.test/api/admin/audit"));
+  assert.equal(auditRes.status, 200);
+  const audit = await auditRes.json();
+  const actions = audit.entries.map((e) => e.action);
+  for (const expected of ["comp_pro", "force_sign_out", "suspend_user", "unsuspend_user", "reset_quota", "revoke_share"]) {
+    assert.ok(actions.includes(expected), `Expected audit action ${expected}`);
+  }
 });

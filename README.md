@@ -2,10 +2,11 @@
 
 ## Before deploying this version
 
-1. Apply [the usage migration](supabase/migrations/20261219123557_ai_usage_and_billing.sql) to the intended Supabase project after the initial schema. Production rejects AI calls with HTTP 503 if it cannot verify usage. The app uses its server-only Supabase secret for the counter and reads the signed-in user from Supabase Auth.
+1. Apply [the usage migration](supabase/migrations/20261219123557_ai_usage_and_billing.sql) and [the admin console migration](supabase/migrations/20261219184500_admin_console.sql) to the intended Supabase project after the initial schema. Production rejects AI calls with HTTP 503 if it cannot verify usage. The app uses its server-only Supabase secret for the counter and reads the signed-in user from Supabase Auth.
 2. Set `SUPPORT_EMAIL` to a monitored mailbox and review [Terms](app/terms/page.tsx) and [Privacy](app/privacy/page.tsx) for your business and customers. The pages use `notifications@aisod.app` by default. Rebuild after changing the mailbox.
 3. To offer Pro, set `NEXT_PUBLIC_APP_URL` to the canonical HTTPS origin, `STRIPE_SECRET_KEY` to the server key and `STRIPE_PRO_PRICE_ID` to a recurring price. Activate cancellation and payment updates in the Stripe customer portal. Keep test and live environments on separate Supabase projects so their Stripe customer IDs stay separate. Without Stripe configuration the app offers Free only.
 4. To forward errors, set the server-only `SENTRY_DSN` for a hosted Sentry project. Without it, filter runtime logs for `aisod_error`. The reporter sends operation labels, exception types and optional status codes. Never pass private values or raw URLs as operation labels.
+5. To enable the Admin Console at `/admin`, set the server-only `ADMIN_EMAILS` env var (comma-separated admin email addresses) or set `app_metadata.role = "admin"` on your Supabase Auth user. Admin routes enforce authorization on the server, never trust `user_metadata`, and never read private user chat messages or document content.
 
 ### How plans work
 

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendResendEmail } from "@/lib/email";
 import { reportFailure } from "@/lib/monitoring";
+import { getAppConfig } from "@/lib/admin-config";
+import { findAuthUserByEmail } from "@/lib/supabase-server";
 import {
   buildOtpEmail,
   checkIpLimit,
@@ -23,6 +25,23 @@ export async function POST(req: NextRequest) {
   const email = normalizeEmail(body.email);
   if (!email) {
     return NextResponse.json({ error: "Enter a valid email address." }, { status: 400 });
+  }
+
+  const config = await getAppConfig();
+  if (!config.signupsEnabled) {
+    const existing = await findAuthUserByEmail(email);
+    if (!existing) {
+      return NextResponse.json(
+        { error: "New signups are temporarily paused. Existing accounts can still sign in." },
+        { status: 403 }
+      );
+    }
+    if (existing.app_metadata?.suspended === true) {
+      return NextResponse.json(
+        { error: "This account has been suspended." },
+        { status: 403 }
+      );
+    }
   }
 
   const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("x-real-ip") || "local";

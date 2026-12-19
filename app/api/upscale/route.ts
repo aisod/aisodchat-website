@@ -4,6 +4,7 @@ import { accountFromRequest, supabaseAdmin } from "@/lib/supabase-server";
 import { checkUsage } from "@/lib/usage";
 import { reportFailure } from "@/lib/monitoring";
 import { readVeniceImages } from "@/lib/venice-image";
+import { getAppConfig } from "@/lib/admin-config";
 
 const BUCKET = "chat-images";
 
@@ -13,6 +14,10 @@ export async function POST(req: NextRequest) {
   const account = await accountFromRequest(req);
   const uid = account?.id;
   if (!uid) return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+  const config = await getAppConfig();
+  if (!config.imagesEnabled) {
+    return NextResponse.json({ error: "Image tools are temporarily paused." }, { status: 503 });
+  }
   const apiKey = process.env.VENICE_API_KEY?.trim();
   if (!apiKey) return NextResponse.json({ error: "Missing VENICE_API_KEY" }, { status: 500 });
 

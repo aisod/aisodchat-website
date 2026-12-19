@@ -4,10 +4,15 @@ import { accountFromRequest } from "@/lib/supabase-server";
 import { checkUsage } from "@/lib/usage";
 import { readVeniceImages } from "@/lib/venice-image";
 import { reportFailure } from "@/lib/monitoring";
+import { getAppConfig } from "@/lib/admin-config";
 
 export async function POST(req: NextRequest) {
   const user = await accountFromRequest(req);
   if (!user) return Response.json({ error: "Please sign in again." }, { status: 401 });
+  const config = await getAppConfig();
+  if (!config.imagesEnabled) {
+    return Response.json({ error: "Image tools are temporarily paused." }, { status: 503 });
+  }
   const key = process.env.VENICE_API_KEY?.trim();
   if (!key) return Response.json({ error: "Image editing is unavailable." }, { status: 503 });
 

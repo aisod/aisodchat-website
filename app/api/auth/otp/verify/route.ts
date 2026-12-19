@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { supabaseAdmin } from "@/lib/supabase-server";
+import { findAuthUserByEmail, supabaseAdmin } from "@/lib/supabase-server";
 import { reportFailure } from "@/lib/monitoring";
+import { getAppConfig } from "@/lib/admin-config";
 import { normalizeEmail, OTP_COOKIE_NAME, OTP_LENGTH, verifyOtpChallenge } from "@/lib/otp-auth";
 
 export async function POST(req: NextRequest) {
@@ -25,6 +26,27 @@ export async function POST(req: NextRequest) {
       res.cookies.delete(OTP_COOKIE_NAME);
     }
     return res;
+  }
+
+  const config = await getAppConfig();
+  if (!config.signupsEnabled) {
+    const existing = await findAuthUserByEmail(result.email);
+    if (!existing) {
+      const res = NextResponse.json(
+        { error: "New signups are temporarily paused." },
+        { status: 403 }
+      );
+      res.cookies.delete(OTP_COOKIE_NAME);
+      return res;
+    }
+    if (existing.app_metadata?.suspended === true) {
+      const res = NextResponse.json(
+        { error: "This account has been suspended." },
+        { status: 403 }
+      );
+      res.cookies.delete(OTP_COOKIE_NAME);
+      return res;
+    }
   }
 
   // Generate a one-time Supabase magiclink token for the verified email (creates user if new).

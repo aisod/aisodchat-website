@@ -86,7 +86,7 @@ export function PlanPanel({ user }: { user: UserProfile }) {
         </div>
         {rows.map(([key, label]) => {
           const used = summary.used[key];
-          const limit = DAILY_LIMITS[summary.plan][key];
+          const limit = summary.limits?.[key] ?? DAILY_LIMITS[summary.plan][key];
           return <div key={key} className="space-y-1.5">
             <div className="flex justify-between text-[13px]">
               <span>{label}</span>
