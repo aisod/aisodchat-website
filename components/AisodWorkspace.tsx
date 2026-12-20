@@ -2998,7 +2998,7 @@ export function AisodWorkspace() {
           const saved = cloudStatus === "on" && (await flushSync());
           const signedOutEmail = user?.email;
           const signedOutUid = uid;
-          await supabase().auth.signOut();
+          await supabase().auth.signOut({ scope: "local" });
           resetSyncState();
           // Everything is safely in the cloud: don't leave this account's chats on a shared computer
           if (saved && signedOutEmail) {

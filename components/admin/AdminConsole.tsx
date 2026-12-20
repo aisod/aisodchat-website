@@ -499,7 +499,7 @@ export function AdminConsole() {
             <button
               type="button"
               onClick={async () => {
-                await supabase().auth.signOut();
+                await supabase().auth.signOut({ scope: "local" });
                 setAuthState("unauth");
               }}
               className="h-9 px-4 rounded-xl border border-[#d5dde8] bg-white hover:bg-[#f6f8fb] text-[#475569] text-[13px] font-medium cursor-pointer"
