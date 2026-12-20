@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AisodWaves } from "./AisodWaves";
 import { AisodLogo } from "./AisodLogo";
 import { DictationBar } from "./DictationBar";
 import { ModelSwitcher } from "./ModelSwitcher";
@@ -298,7 +299,7 @@ export function ChatArea({
     <div
       className={`w-full ${
         isCentered
-          ? "max-w-[680px]"
+          ? "max-w-[720px]"
           : compactMode
           ? "max-w-full"
           : "max-w-[740px]"
@@ -467,8 +468,7 @@ export function ChatArea({
       ) : (
       /* Two-row composer: text on top, tools + send on the bottom */
       <div
-        className={`${imageMode ? "image-composer" : ""} relative bg-[var(--bg-elevated)] border border-[var(--border-strong)] focus-within:border-[#0066FF]/45 focus-within:ring-4 focus-within:ring-[#0066FF]/[0.06] transition-all rounded-[26px] px-2.5 pt-2.5 pb-2 sm:px-3 sm:pt-3 sm:pb-2.5`}
-        style={{ boxShadow: "var(--shadow-composer)" }}
+        className={`message-composer ${imageMode ? "image-composer" : ""} relative bg-[var(--bg-elevated)] border border-[var(--border-strong)] focus-within:border-[#0066FF]/45 focus-within:ring-4 focus-within:ring-[#0066FF]/[0.06] transition-all rounded-[23px] px-2.5 pt-3 pb-2.5 sm:px-3.5 sm:pt-4 sm:pb-3`}
       >
         <input
           ref={fileInputRef}
@@ -495,6 +495,7 @@ export function ChatArea({
         <textarea
           ref={textareaRef}
           rows={1}
+          aria-label="Message Aisod"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -511,10 +512,10 @@ export function ChatArea({
               : compactMode
               ? "Ask Aisod to refine the document…"
               : isEmpty
-              ? "Ask anything or create an image…"
+              ? "Ask Aisod anything…"
               : `Reply to ${modelMeta.name}…`
           }
-          className="block w-full resize-none bg-transparent px-1.5 pt-1 pb-3 text-[15px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none max-h-[clamp(40px,calc(var(--screen-height)*0.22),180px)]"
+          className="block w-full resize-none bg-transparent px-1.5 pt-1 pb-4 text-[16px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none max-h-[clamp(40px,calc(var(--screen-height)*0.22),180px)]"
         />
 
         <div className="composer-tools flex items-center gap-1 sm:gap-1.5">
@@ -621,7 +622,7 @@ export function ChatArea({
 
           <div className="flex-1" />
 
-          {!compactMode && !imageMode && (
+          {isEmpty && !compactMode && !imageMode && (
             <div className="hidden lg:block">
               <ModelSwitcher
                 compact
@@ -691,55 +692,52 @@ export function ChatArea({
       (firstName ? `, ${firstName}` : "");
     return (
       <div className="chat-home relative min-h-0 flex-1 flex flex-col items-center overflow-y-auto px-3 sm:px-6 pt-4">
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{ background: "radial-gradient(560px 280px at 50% 34%, rgba(0, 190, 255, 0.09), transparent 70%)" }}
-        />
+        <AisodWaves />
         <div className="relative w-full my-auto shrink-0 max-w-[720px] flex flex-col items-center">
-          <AisodLogo size={40} />
-          <h1 className="mt-3 sm:mt-4 text-[clamp(1.375rem,6.6vw,1.75rem)] sm:text-[34px] wrap-anywhere font-semibold tracking-[-0.03em] text-center text-[var(--ink-primary)] mb-5 sm:mb-7">
+          <AisodLogo size={54} />
+          <h1 className="mt-3 text-[28px] sm:text-[38px] wrap-anywhere font-semibold tracking-[-0.04em] text-center leading-tight mb-7 sm:mb-9">
             {greeting}
           </h1>
 
           {composerElement(true)}
 
           {!voiceActive && !dictating && !imageMode && !hasDraft && (
-          <div className="quick-actions mt-5 grid grid-cols-2 sm:flex sm:flex-wrap justify-center gap-2 w-full max-w-[360px] sm:max-w-full">
-            {QUICK_ACTIONS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === "image") {
-                    if (!imageMode) onToggleImageMode();
-                  } else {
-                    if (item.id === "research" && !webEnabled) onToggleWeb();
-                    setInput(item.prompt);
-                  }
-                  textareaRef.current?.focus();
-                }}
-                className="min-h-11 sm:min-h-10 px-1.5 sm:px-4 justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] flex items-center gap-1.5 text-[clamp(12px,3.4vw,13.5px)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
-              >
-                {item.icon === "image" && <ImageGlyph size={15} className="text-[var(--ink-muted)]" />}
-                {item.icon === "edit" && (
-                  <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-[var(--ink-muted)]">
-                    <path d="M12 20h9" />
-                    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
-                  </svg>
-                )}
-                {item.icon === "code" && (
-                  <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-[var(--ink-muted)]">
-                    <path d="m16 18 6-6-6-6M8 6l-6 6 6 6" />
-                  </svg>
-                )}
-                {item.icon === "spark" && <SparklesIcon size={15} className="shrink-0 text-[var(--ink-muted)]" />}
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
+            <div className="quick-actions mt-5 grid grid-cols-2 sm:flex sm:flex-wrap justify-center gap-1 sm:gap-2 w-full max-w-[360px] sm:max-w-full">
+              {QUICK_ACTIONS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.id === "image") {
+                      if (!imageMode) onToggleImageMode();
+                    } else {
+                      if (item.id === "research" && !webEnabled) onToggleWeb();
+                      setInput(item.prompt);
+                    }
+                    textareaRef.current?.focus();
+                  }}
+                  className="min-h-11 sm:min-h-10 px-2 sm:px-3 justify-center rounded-xl hover:bg-[var(--bg-subtle)] flex items-center gap-2 text-[13px] sm:text-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+                >
+                  {item.icon === "image" && <ImageGlyph size={15} className="text-[var(--ink-muted)]" />}
+                  {item.icon === "edit" && (
+                    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-[var(--ink-muted)]">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                    </svg>
+                  )}
+                  {item.icon === "code" && (
+                    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-[var(--ink-muted)]">
+                      <path d="m16 18 6-6-6-6M8 6l-6 6 6 6" />
+                    </svg>
+                  )}
+                  {item.icon === "spark" && <SparklesIcon size={15} className="shrink-0 text-[var(--ink-muted)]" />}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
-        <p className="relative pt-5 pb-4 shrink-0 text-center text-[11.5px] text-[var(--ink-faint)]">
+        <p className="relative pt-5 pb-4 shrink-0 text-center text-xs text-[var(--ink-faint)]">
           AisodChat can make mistakes. Check important info.
         </p>
       </div>
@@ -789,7 +787,7 @@ export function ChatArea({
                       ))}
                     </div>
                   )}
-                  <div className="max-w-[82%] sm:max-w-[72%] px-4 py-2.5 rounded-[20px] rounded-br-md bg-[var(--bg-subtle)] text-[14.5px] leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
+                  <div className="max-w-[82%] sm:max-w-[72%] px-4 py-2.5 rounded-[20px] rounded-br-lg bg-[#edf4ff] text-base leading-relaxed text-[var(--ink-primary)] whitespace-pre-wrap">
                     {msg.content}
                   </div>
                 </div>
@@ -1040,7 +1038,7 @@ export function ChatArea({
 
                   {/* Message Action Row (Screen 4) */}
                   {!msg.isStreaming && (msg.content || msg.imageGeneration?.status === "done") && (
-                    <div className="flex items-center flex-wrap sm:gap-1 max-sm:[&>button]:min-h-10 max-sm:[&>button]:min-w-10 max-sm:[&>button]:grid max-sm:[&>button]:place-items-center pt-0.5 text-[var(--ink-muted)]">
+                    <div className="flex items-center flex-wrap sm:gap-1 [&>button]:min-h-11 [&>button]:min-w-11 sm:[&>button]:min-h-8 sm:[&>button]:min-w-8 max-sm:[&>button]:grid max-sm:[&>button]:place-items-center pt-0.5 text-[var(--ink-muted)]">
                       {msg.content && (
                       <button
                         type="button"
@@ -1049,9 +1047,9 @@ export function ChatArea({
                         className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
                       >
                         {copiedId === `msg-${msg.id}` ? (
-                          <CheckIcon size={14} className="text-emerald-600" />
+                          <CheckIcon size={16} className="text-emerald-600" />
                         ) : (
-                          <CopyIcon size={14} />
+                          <CopyIcon size={16} />
                         )}
                       </button>
                       )}
@@ -1063,7 +1061,7 @@ export function ChatArea({
                         title="Regenerate response"
                         className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
                       >
-                        <RefreshIcon size={14} />
+                        <RefreshIcon size={16} />
                       </button>
                       )}
 
@@ -1073,7 +1071,7 @@ export function ChatArea({
                         title="Branch chat from here"
                         className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
                       >
-                        <BranchIcon size={14} />
+                        <BranchIcon size={16} />
                       </button>
 
                       {!linkedDoc && (msg.content.length > 280 || /^#{1,3} /m.test(msg.content)) && (
@@ -1108,7 +1106,7 @@ export function ChatArea({
                             : "hover:text-[var(--ink-primary)]"
                         }`}
                       >
-                        <ThumbUpIcon size={14} />
+                        <ThumbUpIcon size={16} />
                       </button>
                       <button
                         type="button"
@@ -1120,7 +1118,7 @@ export function ChatArea({
                             : "hover:text-[var(--ink-primary)]"
                         }`}
                       >
-                        <ThumbDownIcon size={14} />
+                        <ThumbDownIcon size={16} />
                       </button>
                     </div>
                   )}
@@ -1143,7 +1141,7 @@ export function ChatArea({
       {/* Bottom Sticky Composer */}
       <div className="conversation-footer shrink-0 px-3 sm:px-6 pt-2 pb-2.5 sm:pb-4 bg-[var(--bg-canvas)]">
         {composerElement(false)}
-        <p className="mt-2 max-sm:text-[10.5px] text-[11.5px] text-[var(--ink-faint)] text-center">
+        <p className="mt-2 max-sm:text-[10.5px] text-xs text-[var(--ink-faint)] text-center">
           AisodChat can make mistakes. Verify important information.
         </p>
       </div>
@@ -1212,7 +1210,7 @@ const noopSubscribe = () => () => {};
 const TOOL_PILL =
   "h-10 min-w-10 px-2 sm:h-9 sm:min-w-9 sm:px-3 rounded-full border flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors cursor-pointer shrink-0";
 const TOOL_PILL_OFF =
-  "border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]";
+  "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]";
 const TOOL_PILL_ON = "border-transparent bg-[var(--bg-active)] text-[#0066FF]";
 
 function ImageGlyph({ size = 16, className = "" }: { size?: number; className?: string }) {

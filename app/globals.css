@@ -13,11 +13,11 @@
   --ink-primary: #0f172a;
   --ink-secondary: #475569;
   --ink-muted: #64748b;
-  --ink-faint: #94a3b8;
+  --ink-faint: #65738a;
   --brand-cyan: #00e5ff;
   --brand-blue: #0066ff;
   --brand-cobalt: #0044ff;
-  --shadow-composer: 0 6px 24px -6px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-composer: 0 12px 36px -12px rgb(23 61 118 / 14%), 0 2px 6px rgb(23 61 118 / 4%);
   --shadow-popover: 0 16px 40px -10px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.05);
 }
 
@@ -390,4 +390,63 @@ body {
 @keyframes img-skeleton-breathe {
   0%, 100% { filter: saturate(1); }
   50% { filter: saturate(1.35) brightness(1.03); }
+}
+
+/* The welcome screens share the same line drawing. Keep the transcript clear. */
+.aisod-waves {
+  position: absolute;
+  pointer-events: none;
+  inset: auto 0 0;
+  width: 100%;
+  height: min(32dvh, 360px);
+  opacity: .56;
+}
+.auth-screen {
+  background: linear-gradient(white 58%, #eef8ff);
+}
+.chat-home .aisod-waves {
+  opacity: .21;
+  mask-image: linear-gradient(90deg, black, transparent 38% 62%, black);
+  height: min(20dvh, 210px);
+}
+.quick-actions svg {
+  color: #155ee7;
+  width: 17px;
+  height: 17px;
+}
+.message-composer { box-shadow: var(--shadow-composer); }
+.message-composer:focus-within {
+  box-shadow: var(--shadow-composer), 0 0 0 3px #0066ff0b;
+}
+:is(.auth-screen, .workspace) :is(button, a):focus-visible {
+  outline: 2px solid #095cee;
+  outline-offset: 2px;
+}
+textarea, input {
+  caret-color: var(--brand-blue);
+}
+@media (width < 40rem) {
+  .aisod-waves {
+    height: min(22dvh, 155px);
+    width: 155%;
+    left: -28%;
+  }
+  .chat-home .aisod-waves {
+    width: 100%;
+    left: 0;
+    height: 12dvh;
+    mask-image: linear-gradient(black, transparent 86%);
+  }
+}
+@media (height < 42rem) {
+  .aisod-waves {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace *, .auth-screen * {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }

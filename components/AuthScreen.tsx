@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AisodLogo } from "./AisodLogo";
+import { AisodWaves } from "./AisodWaves";
 import { GoogleIcon } from "./Icons";
 import { supabase } from "@/lib/supabase-client";
 
@@ -19,7 +20,7 @@ function friendlyAuthError(error: { code?: string; message: string }) {
 }
 
 export function AuthScreen() {
-  const [step, setStep] = useState<"choose" | "email" | "code">("choose");
+  const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [digits, setDigits] = useState<string[]>(EMPTY_DIGITS);
   const [error, setError] = useState<string | null>(null);
@@ -308,88 +309,25 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="relative safe-screen min-h-dvh shrink-0 w-full flex flex-col justify-between bg-[var(--bg-canvas)] text-[var(--ink-primary)] overflow-hidden">
-      {/* Subtle top ambient aura */}
-      <div
-        className="pointer-events-none absolute top-[-180px] left-1/2 -translate-x-1/2 w-full max-w-[640px] h-[320px] rounded-full blur-[110px] opacity-25"
-        style={{
-          background:
-            "radial-gradient(circle, rgba(0, 229, 255, 0.55) 0%, rgba(0, 102, 255, 0.35) 55%, transparent 80%)",
-        }}
-      />
-
-      {/* Minimal Top Brand Bar */}
-      <header className="relative z-10 px-4 sm:px-8 h-14 sm:h-16 shrink-0 flex items-center">
-        <div className="flex items-center gap-2.5">
-          <AisodLogo size={28} />
-          <span className="text-[16.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
-            AisodChat
-          </span>
-        </div>
-      </header>
-
-      {/* Centered Auth Card / Flow */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-5 sm:pb-10">
-        <div className="w-full max-w-[384px] flex flex-col items-center">
-          <AisodLogo size={48} className="mb-5" />
-
-          <h1 className="text-[clamp(22px,7vw,28px)] font-semibold tracking-tight text-center text-[var(--ink-primary)]">
-            {step === "choose" ? "Welcome to AisodChat" : step === "email" ? "Continue with email" : "Check your inbox"}
+    <div className="auth-screen relative safe-screen min-h-dvh shrink-0 w-full flex flex-col justify-between bg-[var(--bg-canvas)] text-[var(--ink-primary)] overflow-hidden">
+      <AisodWaves />
+      <main className="relative flex-1 flex flex-col items-center justify-center px-6 py-10 sm:pb-24">
+        <div className="w-full max-w-[368px]">
+          <AisodLogo size={60} className="mx-auto mb-5" />
+          <h1 className="text-[25px] min-[360px]:text-[28px] sm:text-[32px] font-semibold tracking-[-0.04em] text-center leading-tight">
+            {step === "email" ? "Welcome to AisodChat" : "Check your inbox"}
           </h1>
-          <p className="mt-1.5 text-[14.5px] text-[var(--ink-muted)] text-center leading-relaxed">
-            {step === "choose"
-              ? "Sign in or create an account to continue."
-              : step === "email"
-                ? "We'll email you a 6-digit sign-in code."
-                : <>Enter the 6-digit code sent to <strong className="font-medium text-[var(--ink-primary)] block wrap-anywhere">{email}</strong></>}
+          <p className="mt-2 text-[15px] text-[var(--ink-muted)] text-center leading-relaxed">
+            {step === "email"
+              ? "Sign in or create an account with your email."
+              : <>Enter the 6-digit code we sent to <strong className="font-medium text-[var(--ink-primary)] block wrap-anywhere">{email}</strong></>}
           </p>
-
-          {step === "choose" ? (
-            <div className="mt-8 w-full space-y-3 animate-fade-up">
-              {googleEnabled && (
-                <button
-                  type="button"
-                  onClick={handleGoogle}
-                  className="w-full h-12 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-center gap-2.5 text-[14.5px] font-medium text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] cursor-pointer"
-                >
-                  <GoogleIcon size={18} />
-                  Continue with Google
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  setStep("email");
-                  setError(null);
-                }}
-                className="w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-[14.5px] font-medium transition-colors flex items-center justify-center gap-2.5 cursor-pointer"
-              >
-                <svg
-                  width={17}
-                  height={17}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.75}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <rect x="2" y="4" width="20" height="16" rx="2" />
-                  <path d="m22 7-10 6L2 7" />
-                </svg>
-                Continue with email
-              </button>
-              {error && <p className="text-[13px] text-red-600 font-medium" role="alert">{error}</p>}
-            </div>
-          ) : (
-            <form key={step} onSubmit={handleSubmit} className="mt-7 w-full space-y-4 animate-fade-up">
+          <form key={step} onSubmit={handleSubmit} className="mt-8 w-full space-y-4">
               {step === "email" ? (
                 <div>
                   <label htmlFor="sign-in-email" className="block text-[13px] font-medium mb-1.5">Email</label>
                   <input
                     id="sign-in-email"
-                    autoFocus
                     required
                     type="email"
                     value={email}
@@ -397,7 +335,7 @@ export function AuthScreen() {
                     placeholder="you@example.com"
                     autoComplete="email"
                     disabled={Boolean(busy)}
-                    className="w-full h-12 px-3.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[14.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[#0066FF] focus:ring-4 focus:ring-[#0066FF]/15 transition-all"
+                    className="w-full h-12 px-3.5 shadow-sm shadow-slate-100 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[14.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-faint)] focus:outline-none focus:border-[#0066FF] focus:ring-4 focus:ring-[#0066FF]/15 transition-all"
                   />
                 </div>
               ) : (
@@ -495,7 +433,7 @@ export function AuthScreen() {
               <button
                 type="submit"
                 disabled={Boolean(busy) || (step === "code" && !isCodeComplete)}
-                className="disabled:opacity-50 disabled:cursor-not-allowed w-full h-12 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-[14.5px] font-medium transition-all flex items-center justify-center gap-2 cursor-pointer"
+                className="disabled:opacity-50 disabled:cursor-not-allowed w-full h-12 rounded-xl bg-[#065bee] hover:bg-[#004bcc] shadow-[0_4px_10px_-4px_#065bee66] text-white text-[14.5px] font-medium transition-all flex items-center justify-center gap-2 cursor-pointer"
               >
                 {busy && (
                   <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
@@ -505,48 +443,55 @@ export function AuthScreen() {
                   : busy === "verify"
                     ? "Verifying…"
                     : step === "email"
-                      ? "Send code"
+                      ? "Continue"
                       : "Verify and sign in"}
               </button>
 
-              <div className="pt-1 flex flex-wrap gap-2 items-center justify-between text-[13px] text-[var(--ink-muted)]">
-                <button
-                  type="button"
-                  disabled={Boolean(busy)}
-                  onClick={() => {
-                    setStep(step === "code" ? "email" : "choose");
-                    setDigits(EMPTY_DIGITS());
-                    lastAutoSubmittedRef.current = null;
-                    setError(null);
-                    setInfo(null);
-                  }}
-                  className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  {step === "code" ? "← Change email" : "← Other options"}
-                </button>
-                {step === "code" && (
+              {step === "code" && (
+                <div className="pt-1 flex flex-wrap gap-2 items-center justify-between text-[13px] text-[var(--ink-muted)]">
+                  <button
+                    type="button"
+                    disabled={Boolean(busy)}
+                    onClick={() => {
+                      setStep("email");
+                      setDigits(EMPTY_DIGITS());
+                      lastAutoSubmittedRef.current = null;
+                      setError(null);
+                      setInfo(null);
+                    }}
+                    className="hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    Change email
+                  </button>
                   <button
                     type="button"
                     disabled={Boolean(busy) || resendCooldown > 0}
                     onClick={() => void sendCode(true)}
-                    className="text-[#0066FF] hover:underline font-medium cursor-pointer disabled:opacity-50 disabled:no-underline disabled:cursor-not-allowed"
+                    className="text-[#065bee] hover:underline font-medium cursor-pointer disabled:text-[var(--ink-muted)] disabled:no-underline disabled:cursor-not-allowed"
                   >
                     {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : "Resend code"}
                   </button>
-                )}
-              </div>
-            </form>
-          )}
+                </div>
+              )}
+              {step === "email" && googleEnabled && (
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={handleGoogle}
+                  className="w-full h-12 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] transition-colors flex items-center justify-center gap-2.5 text-[14.5px] font-medium text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] cursor-pointer"
+                >
+                  <GoogleIcon size={18} />
+                  Continue with Google
+                </button>
+              )}
+          </form>
+          <p className="mx-auto mt-7 max-w-[19rem] text-balance text-center text-xs leading-5 text-[var(--ink-muted)]">
+            By continuing, you agree to our{" "}
+            <a className="underline underline-offset-2" href="/terms" target="_blank" rel="noopener">Terms</a> and acknowledge our{" "}
+            <a className="underline underline-offset-2" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.
+          </p>
         </div>
       </main>
-
-      {/* Minimal Footer */}
-      <footer className="relative z-10 pb-5 px-4 text-center text-[12px] text-[var(--ink-faint)]">
-        By continuing, you agree to our{" "}
-        <a className="underline underline-offset-2 text-[var(--ink-secondary)]" href="/terms" target="_blank" rel="noopener">Terms</a>{" "}
-        and acknowledge our{" "}
-        <a className="underline underline-offset-2 text-[var(--ink-secondary)]" href="/privacy" target="_blank" rel="noopener">Privacy Policy</a>.
-      </footer>
     </div>
   );
 }

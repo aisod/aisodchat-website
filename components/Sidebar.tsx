@@ -168,9 +168,9 @@ export function Sidebar({
   }
 
   const sidebarBody = (
-    <aside className="flex flex-col w-[min(320px,85vw)] lg:w-[264px] overflow-y-auto overscroll-contain shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] select-none">
+    <aside className="flex flex-col w-[min(320px,85vw)] lg:w-[260px] overflow-y-auto overscroll-contain shrink-0 h-full bg-[var(--bg-sidebar)] border-r border-[var(--border-hairline)] select-none">
       {/* Top Brand Header */}
-      <div className="flex items-center justify-between px-4 h-14 shrink-0">
+      <div className="flex items-center justify-between px-5 h-[72px] shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -179,8 +179,8 @@ export function Sidebar({
           }}
           className="flex items-center gap-2.5 cursor-pointer"
         >
-          <AisodLogo size={26} />
-          <span className="text-[16px] font-semibold tracking-tight text-[var(--ink-primary)]">
+          <AisodLogo size={31} />
+          <span className="text-[18px] font-semibold tracking-[-0.035em] text-[var(--ink-primary)]">
             AisodChat
           </span>
         </button>
@@ -205,25 +205,25 @@ export function Sidebar({
             onNewChat();
             onCloseMobile();
           }}
-          className="w-full h-9 px-3 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-hairline)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] transition-all flex items-center gap-2 text-[13.5px] font-medium text-[var(--ink-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] cursor-pointer"
+          className="w-full h-11 px-3 rounded-xl bg-[#065bee] hover:bg-[#004bcc] active:bg-[#003fb4] transition-colors flex items-center gap-2.5 text-sm font-medium text-white shadow-[0_3px_8px_-4px_#065bee80] cursor-pointer"
         >
-          <PlusIcon size={15} className="text-[var(--ink-secondary)]" />
+          <PlusIcon size={18} />
           <span>New chat</span>
         </button>
       </div>
 
       {/* Primary Nav Links */}
-      <nav className="px-3 py-1.5 space-y-1 lg:space-y-0.5 max-lg:[&>button]:min-h-11">
+      <nav className="px-3 py-1.5 space-y-1 [&>button]:min-h-10 max-lg:[&>button]:min-h-11">
         <button
           type="button"
           onClick={() => {
             onOpenSearch();
             onCloseMobile();
           }}
-          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13.5px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[14px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-2.5">
-            <SearchIcon size={15} className="text-[var(--ink-muted)]" />
+            <SearchIcon size={17} className="text-[var(--ink-muted)]" />
             Search
           </span>
           <kbd className="hidden lg:inline text-[11px] font-mono text-[var(--ink-faint)] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)]">
@@ -237,14 +237,14 @@ export function Sidebar({
             onSelectNav("images");
             onCloseMobile();
           }}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] transition-colors cursor-pointer ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] transition-colors cursor-pointer ${
             activeNav === "images"
               ? "bg-[var(--bg-active)] text-[#0066FF] font-medium"
               : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           }`}
         >
           <ImagesGlyph
-            size={15}
+            size={17}
             className={activeNav === "images" ? "text-[#0066FF]" : "text-[var(--ink-muted)]"}
           />
           Images
@@ -256,14 +256,14 @@ export function Sidebar({
             onSelectNav("documents");
             onCloseMobile();
           }}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] transition-colors cursor-pointer ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] transition-colors cursor-pointer ${
             activeNav === "documents"
               ? "bg-[var(--bg-active)] text-[#0066FF] font-medium"
               : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           }`}
         >
           <DocumentIcon
-            size={15}
+            size={17}
             className={activeNav === "documents" ? "text-[#0066FF]" : "text-[var(--ink-muted)]"}
           />
           Documents
@@ -275,14 +275,14 @@ export function Sidebar({
             onSelectNav("projects");
             onCloseMobile();
           }}
-          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] transition-colors cursor-pointer ${
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] transition-colors cursor-pointer ${
             activeNav === "projects"
               ? "bg-[var(--bg-active)] text-[#0066FF] font-medium"
               : "text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           }`}
         >
           <FolderIcon
-            size={15}
+            size={17}
             className={activeNav === "projects" ? "text-[#0066FF]" : "text-[var(--ink-muted)]"}
           />
           Projects
@@ -292,10 +292,10 @@ export function Sidebar({
           <a
             href="/admin"
             onClick={onCloseMobile}
-            className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13.5px] text-[#0058d8] bg-[var(--bg-active)]/60 hover:bg-[var(--bg-active)] font-medium transition-colors"
+            className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[14px] text-[#0058d8] bg-[var(--bg-active)]/60 hover:bg-[var(--bg-active)] font-medium transition-colors"
           >
             <span className="flex items-center gap-2.5">
-              <AdminShieldGlyph size={15} className="text-[#0066FF]" />
+              <AdminShieldGlyph size={17} className="text-[#0066FF]" />
               Admin
             </span>
             <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-white/85 border border-[#0066FF]/20 text-[#0058d8]">
@@ -306,14 +306,14 @@ export function Sidebar({
       </nav>
 
       {/* Grouped Chat History */}
-      <div className="flex-1 min-h-28 overflow-y-auto px-3 pt-4 pb-4 space-y-4">
+      <div className="flex-1 min-h-28 overflow-y-auto mx-3 pt-4 pb-4 border-t border-[var(--border-hairline)] space-y-4">
         {threads.filter((t) => !t.isTemporary).length === 0 ? (
           <div className="px-2.5 pt-2">
-            <div className="text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)] mb-2">
+            <div className="text-xs font-medium text-[var(--ink-faint)] mb-2">
               Recent
             </div>
             <p className="text-[12.5px] text-[var(--ink-faint)] leading-relaxed">
-              Your conversations will appear here.
+              Your chats will appear here.
             </p>
           </div>
         ) : (
@@ -322,7 +322,7 @@ export function Sidebar({
             if (items.length === 0) return null;
             return (
               <div key={group}>
-                <div className="px-2.5 mb-1.5 text-[11px] font-semibold tracking-wider uppercase text-[var(--ink-faint)]">
+                <div className="px-2.5 mb-1.5 text-xs font-medium text-[var(--ink-faint)]">
                   {group}
                 </div>
                 <div className="space-y-0.5">
@@ -344,7 +344,7 @@ export function Sidebar({
                             onSelectThread(thread.id);
                             onCloseMobile();
                           }}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left text-[13.5px] cursor-pointer"
+                          className="flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left text-[14px] cursor-pointer"
                         >
                           <ChatBubbleIcon
                             size={14}
@@ -386,7 +386,7 @@ export function Sidebar({
             {user.initials}
           </div>
           <div className="min-w-0">
-            <div className="text-[13.5px] font-medium text-[var(--ink-primary)] truncate">
+            <div className="text-[14px] font-medium text-[var(--ink-primary)] truncate">
               {user.name}
             </div>
             <div className="text-[11.5px] text-[var(--ink-faint)] truncate">

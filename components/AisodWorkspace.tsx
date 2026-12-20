@@ -2707,7 +2707,7 @@ export function AisodWorkspace() {
                 )}
               </div>
             )}
-            <div className={activeThread || imageMode || activeNav !== "chat" ? "min-w-0 flex-1" : "min-w-0 flex-1 lg:hidden"}>
+            <div className={activeThread || imageMode || activeNav !== "chat" ? "flex min-w-0 flex-1 items-center gap-2" : "min-w-0 flex-1 lg:hidden"}>
               <ModelSwitcher
                 modelId={modelId}
                 reasoningEffort={reasoningEffort}
@@ -2716,6 +2716,12 @@ export function AisodWorkspace() {
                 onChangeReasoning={(r) => setReasoningEffort(r)}
                 onChangeThink={(v) => setThinkEnabled(v)}
               />
+              {activeNav === "chat" && activeThread && (
+                <span className="hidden @2xl:block truncate text-sm text-[var(--ink-secondary)]">
+                  <span className="mr-4 text-[var(--border-strong)]" aria-hidden="true">/</span>
+                  {activeThread.title}
+                </span>
+              )}
             </div>
 
             {/* Chat actions */}

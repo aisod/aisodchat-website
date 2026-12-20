@@ -67,7 +67,7 @@ export function RichMessageContent({
   }
 
   return (
-    <div className="wrap-anywhere space-y-3 text-[14.5px] leading-[1.68] text-[var(--ink-primary)]">
+    <div className="wrap-anywhere space-y-3 text-base leading-[1.7] text-[var(--ink-primary)]">
       {segments.map((seg, i) => {
         if (seg.kind === "code") {
           const codeKey = `${messageId}-code-${seg.index}`;
@@ -288,13 +288,13 @@ export function renderSimpleMarkdown(text: string) {
       );
     } else if (line.startsWith("### ")) {
       elements.push(
-        <h3 key={idx} className="text-[15.5px] font-semibold pt-1">
+        <h3 key={idx} className="text-[17px] font-semibold pt-1">
           {formatInline(line.slice(4))}
         </h3>
       );
     } else if (line.startsWith("## ")) {
       elements.push(
-        <h2 key={idx} className="text-[17px] font-semibold pt-1.5">
+        <h2 key={idx} className="text-[19px] font-semibold pt-1.5">
           {formatInline(line.slice(3))}
         </h2>
       );
