@@ -1,11 +1,12 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { AisodLogo } from "./AisodLogo";
 import { AuthScreen } from "./AuthScreen";
 import { Sidebar } from "./Sidebar";
 import { ModelSwitcher } from "./ModelSwitcher";
 import { ImageViewer } from "./ImageViewer";
-import { ChatArea } from "./ChatArea";
+import { ChatArea, type ChatDraft } from "./ChatArea";
 import { DocumentCanvas } from "./DocumentCanvas";
 import { SettingsModal, type NotificationState } from "./SettingsModal";
 import { ShareModal, type ThreadShareRecord } from "./ShareModal";
@@ -66,6 +67,7 @@ import {
 const STORAGE_KEYS = {
   user: "aisodchat_user_v1",
   settings: "aisodchat_settings_v2",
+  shares: "aisodchat_shares_v1",
   threads: "aisodchat_threads_v2",
   documents: "aisodchat_docs_v2",
   projects: "aisodchat_projects_v2",
@@ -82,7 +84,7 @@ function readStored<T>(key: string, fallback: T): T {
   }
 }
 
-type UserDataKey = "threads" | "documents" | "projects" | "memories";
+type UserDataKey = "threads" | "documents" | "projects" | "memories" | "settings" | "shares";
 
 // Each account gets its own chats, documents, projects and memories.
 function userKey(email: string, key: UserDataKey) {
@@ -94,6 +96,10 @@ function readUserData<T>(email: string | undefined, key: UserDataKey, fallback: 
   const scoped = window.localStorage.getItem(userKey(email, key));
   if (scoped !== null) return readStored<T>(userKey(email, key), fallback);
   // One-time migration of data saved before per-account storage existed
+  if (key === "settings" || key === "shares") {
+    const owner = readStored<UserProfile | null>(STORAGE_KEYS.user, null);
+    if (owner?.email?.toLowerCase() !== email.toLowerCase()) return fallback;
+  }
   const legacy = readStored<T | null>(STORAGE_KEYS[key], null);
   if (legacy !== null) {
     // Remove the old copy first so large (image-heavy) data never needs 2x the quota
@@ -106,6 +112,31 @@ function readUserData<T>(email: string | undefined, key: UserDataKey, fallback: 
     return legacy;
   }
   return fallback;
+}
+
+function readSettings(email?: string): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    ...readUserData<Partial<AppSettings>>(email, "settings", {}),
+    appearance: "light",
+  };
+}
+
+function readThreads(email?: string) {
+  // A reloaded tab has no live stream. Leave the last checkpoint usable until cloud sync.
+  return readUserData<ChatThread[]>(email, "threads", INITIAL_THREADS).map((thread) => ({
+    ...thread,
+    messages: thread.messages.map((m) => !m.isStreaming ? m : {
+      ...m,
+      isStreaming: false,
+      isThinking: false,
+      liveTool: undefined,
+      content: m.content || (m.imageGeneration ? "" : "Reply interrupted. Try again."),
+      imageGeneration: m.imageGeneration?.status === "generating"
+        ? { ...m.imageGeneration, status: "error" as const, error: "Image generation interrupted." }
+        : m.imageGeneration,
+    }),
+  }));
 }
 
 function groupForTime(ms: number | undefined): ChatThread["group"] {
@@ -209,13 +240,9 @@ export function AisodWorkspace() {
   const [user, setUser] = useState<UserProfile | null>(() =>
     readStored<UserProfile | null>(STORAGE_KEYS.user, null)
   );
-  const [settings, setSettings] = useState<AppSettings>(() => ({
-    ...DEFAULT_SETTINGS,
-    ...readStored<Partial<AppSettings>>(STORAGE_KEYS.settings, {}),
-    appearance: "light",
-  }));
+  const [settings, setSettings] = useState(() => readSettings(user?.email));
   const [threads, setThreads] = useState<ChatThread[]>(() =>
-    readUserData<ChatThread[]>(user?.email, "threads", INITIAL_THREADS)
+    readThreads(user?.email)
   );
   const [documents, setDocuments] = useState<DocumentItem[]>(() =>
     readUserData<DocumentItem[]>(user?.email, "documents", INITIAL_DOCUMENTS)
@@ -230,6 +257,8 @@ export function AisodWorkspace() {
 
   // Active workspace UI state
   const [activeNav, setActiveNav] = useState<ActiveNavView>("chat");
+  const drafts = useRef(new Map<string, ChatDraft>());
+  const [newChatKey, setNewChatKey] = useState(0);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [openDocumentId, setOpenDocumentId] = useState<string | null>(null);
   const [viewer, setViewer] = useState<{ threadId: string; messageId: string; edit?: boolean } | null>(null);
@@ -266,7 +295,7 @@ export function AisodWorkspace() {
   const [shareDeleting, setShareDeleting] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
   const [sharesByThread, setSharesByThread] = useState<Record<string, ThreadShareRecord>>(() =>
-    readStored<Record<string, ThreadShareRecord>>("aisodchat_shares_v1", {})
+    readUserData<Record<string, ThreadShareRecord>>(user?.email, "shares", {})
   );
   const [pendingDelete, setPendingDelete] = useState<{
     thread: ChatThread;
@@ -279,6 +308,7 @@ export function AisodWorkspace() {
     wasActive: boolean;
   } | null>(null);
   const pendingDeleteTimerRef = useRef<number | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
   const [uid, setUid] = useState<string | null>(null);
   const [adminUid, setAdminUid] = useState<string | null>(null);
   const isAdmin = Boolean(uid && adminUid === uid);
@@ -359,7 +389,6 @@ export function AisodWorkspace() {
       active = false;
     };
   }, [uid]);
-  const sendVoiceTurnRef = useRef<(spokenText: string) => void>(() => {});
   const handleSendMessageRef = useRef<
     (text: string, attachments: AttachmentItem[]) => void
   >(() => {});
@@ -367,21 +396,30 @@ export function AisodWorkspace() {
   // Persist updates
   useEffect(() => {
     if (!hydrated) return;
-    if (user) localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
-    else localStorage.removeItem(STORAGE_KEYS.user);
+    try {
+      if (user) localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(user));
+      else localStorage.removeItem(STORAGE_KEYS.user);
+    } catch {
+      // A full cache must not prevent sign-in.
+    }
   }, [hydrated, user]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !uid || !userEmail) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
+      localStorage.setItem(userKey(userEmail, "settings"), JSON.stringify(settings));
     } catch {
       // Ignore storage quota errors
     }
-  }, [hydrated, settings]);
+  }, [hydrated, uid, userEmail, settings]);
 
+  // Checkpoint a streaming answer at most once per second. Serializing the
+  // whole history for every token blocks typing and scrolling on large chats.
+  const nextCheckpoint = useRef(0);
   useEffect(() => {
-    if (!hydrated || !userEmail) return;
+    if (!hydrated || !uid || !userEmail) return;
+    if (isGenerating && nowMs() < nextCheckpoint.current) return;
+    nextCheckpoint.current = isGenerating ? nowMs() + 1000 : 0;
     // Private chats are never written to disk
     // Unselected image variations are big; keep them in the cloud only, not in ~5 MB browser storage
     let saved = threads
@@ -437,7 +475,7 @@ export function AisodWorkspace() {
         saved = saved.map((t, i) => (i === idx ? stripImages(t) : t));
       }
     }
-  }, [hydrated, threads, userEmail]);
+  }, [hydrated, uid, threads, userEmail, isGenerating]);
 
   useEffect(() => {
     if (!hydrated || !userEmail) return;
@@ -467,13 +505,13 @@ export function AisodWorkspace() {
   }, [hydrated, memories, userEmail]);
 
   useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !uid || !userEmail) return;
     try {
-      localStorage.setItem("aisodchat_shares_v1", JSON.stringify(sharesByThread));
+      localStorage.setItem(userKey(userEmail, "shares"), JSON.stringify(sharesByThread));
     } catch {
       // Ignore storage quota errors
     }
-  }, [hydrated, sharesByThread]);
+  }, [hydrated, uid, userEmail, sharesByThread]);
 
   useEffect(() => {
     userRef.current = user;
@@ -485,6 +523,14 @@ export function AisodWorkspace() {
     let cancelled = false;
     const applySession = (session: Session | null) => {
       if (cancelled) return;
+      setSessionReady(true);
+      if (userRef.current?.id !== session?.user.id) {
+        drafts.current.clear();
+        abortRef.current?.abort();
+        if (pendingDeleteTimerRef.current) clearTimeout(pendingDeleteTimerRef.current);
+        pendingDeleteRef.current = null;
+        setPendingDelete(null);
+      }
       if (!session) {
         resetSyncState();
         appliedUidRef.current = null;
@@ -501,9 +547,16 @@ export function AisodWorkspace() {
       // (A user restored from the local cache still needs the cloud connection below.)
       if (prev && prev.id === u.id && appliedUidRef.current === u.id) return;
       appliedUidRef.current = u.id;
-      if (!prev || prev.email.toLowerCase() !== email) {
+      if (!prev || prev.id !== u.id || prev.email.toLowerCase() !== email) {
         // Show this account's cached data instantly; the cloud copy loads right after
-        setThreads(readUserData(email, "threads", INITIAL_THREADS));
+        const prefs = readSettings(email);
+        setSettings(prefs);
+        setModelId(prefs.defaultModel);
+        setReasoningEffort(prefs.defaultReasoning);
+        setTemporaryChat(false);
+        setImageMode(false);
+        setSharesByThread(readUserData(email, "shares", {}));
+        setThreads(readThreads(email));
         setDocuments(readUserData(email, "documents", INITIAL_DOCUMENTS));
         setProjects(readUserData(email, "projects", INITIAL_PROJECTS));
         setMemories(readUserData(email, "memories", INITIAL_MEMORIES));
@@ -512,7 +565,7 @@ export function AisodWorkspace() {
         setActiveProjectId(null);
         setActiveNav("chat");
       }
-      const name = (u.user_metadata?.name as string) || prev?.name || nameFromEmail(email);
+      const name = (u.user_metadata?.name as string) || (prev?.id === u.id && prev.name) || nameFromEmail(email);
       const profile: UserProfile = {
         id: u.id,
         name,
@@ -525,7 +578,7 @@ export function AisodWorkspace() {
       setCloudStatus("loading");
       setUid(u.id);
     };
-    sb.auth.getSession().then(({ data }) => applySession(data.session));
+    sb.auth.getSession().then(({ data }) => applySession(data.session), () => applySession(null));
     const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
       if (event === "INITIAL_SESSION") return;
       // Supabase recommends not awaiting other auth calls inside this callback
@@ -540,6 +593,7 @@ export function AisodWorkspace() {
   // ---------- Cloud load ----------
   const pullCloud = async (userId: string, first: boolean) => {
     const res = await loadCloud(userId);
+    if (userRef.current?.id !== userId) return;
     if (!res.ok) {
       reportBrowserError("sync");
       setCloudStatus(res.reason);
@@ -695,8 +749,30 @@ export function AisodWorkspace() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Screen 1: Authentication Gate (also renders immediately on SSR—never a blank white screen)
-  if (!hydrated || !user) {
+  const stopVoiceRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!voiceActive) return;
+    const stop = stopVoiceRef.current;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") stop();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      stop();
+    };
+  }, [voiceActive, uid, activeNav]);
+
+  // A cached profile alone must never expose the previous session's workspace.
+  if (!hydrated || !sessionReady) {
+    return (
+      <div role="status" className="safe-screen grid place-items-center bg-white">
+        <AisodLogo size={42} className="motion-safe:animate-pulse" />
+        <span className="sr-only">Opening AisodChat…</span>
+      </div>
+    );
+  }
+  if (!user || !uid) {
     return <AuthScreen />;
   }
 
@@ -712,7 +788,10 @@ export function AisodWorkspace() {
   };
 
   const handleNewChat = () => {
+    if (voiceActive) stopVoiceSession();
     discardPrivateThreads();
+    setNewChatKey((key) => key + 1);
+    setImageMode(false);
     setActiveNav("chat");
     setActiveThreadId(null);
     setOpenDocumentId(null);
@@ -723,8 +802,10 @@ export function AisodWorkspace() {
   };
 
   const handleSelectThread = (id: string) => {
+    if (voiceActive && id !== activeThreadId) stopVoiceSession();
     const thread = threads.find((t) => t.id === id);
     discardPrivateThreads(id);
+    if (id !== activeThreadId) setImageMode(false);
     setActiveNav("chat");
     setActiveThreadId(id);
     setTemporaryChat(false);
@@ -908,10 +989,7 @@ export function AisodWorkspace() {
     const wasSpeaking = isSpeakingRef.current;
     ttsAbortRef.current?.abort();
     ttsAbortRef.current = null;
-    if (abortRef.current) {
-      abortRef.current.abort();
-      abortRef.current = null;
-    }
+    if (abortRef.current) handleStopGenerating();
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.src = "";
@@ -950,7 +1028,7 @@ export function AisodWorkspace() {
           autoGainControl: true,
         },
       });
-      if (!voiceActiveRef.current) {
+      if (!voiceActiveRef.current || voiceMutedRef.current || micStreamRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -1006,7 +1084,17 @@ export function AisodWorkspace() {
     }
   };
 
+  const pauseVoice = (error: string | null) => {
+    voiceMutedRef.current = true;
+    stopRecognition();
+    stopVad();
+    setVoiceStatus("muted");
+    setVoiceInterimText("");
+    setVoiceError(error);
+  };
+
   const stopVoiceSession = () => {
+    if (!voiceActiveRef.current) return;
     voiceActiveRef.current = false;
     voiceMutedRef.current = false;
     if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
@@ -1071,7 +1159,7 @@ export function AisodWorkspace() {
 
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
-      setVoiceError("Voice recognition requires Chrome or Edge.");
+      pauseVoice("Use Chrome or Edge for voice input.");
       return;
     }
 
@@ -1106,19 +1194,21 @@ export function AisodWorkspace() {
       }
 
       if (finalChunk.trim()) {
+        stopRecognition();
         const spoken = finalChunk.trim();
         setVoiceInterimText("");
         setVoiceStatus("thinking");
-        sendVoiceTurnRef.current(spoken);
+        handleSendMessageRef.current(spoken, []);
       }
     };
 
     rec.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        setVoiceError("Allow microphone access in your browser to use Voice.");
-        setVoiceStatus("muted");
-        voiceMutedRef.current = true;
-      }
+      if (recognitionRef.current !== rec || e.error === "no-speech") return;
+      pauseVoice(e.error === "not-allowed" || e.error === "service-not-allowed"
+        ? "Allow microphone access, then retry."
+        : e.error === "audio-capture"
+        ? "Check your microphone, then retry."
+        : "Speech recognition disconnected. Tap retry.");
     };
 
     rec.onend = () => {
@@ -1142,16 +1232,16 @@ export function AisodWorkspace() {
       setVoiceError(null);
       setVoiceStatus("listening");
     } catch {
-      // ignore duplicate start
+      pauseVoice("Couldn’t start the microphone. Tap retry.");
     }
   };
 
   const speakVoiceReply = async (text: string) => {
-    if (!voiceActiveRef.current) return;
+    if (!voiceActiveRef.current || voiceMutedRef.current) return;
     const clean = text.trim();
     if (!clean) {
       if (voiceActiveRef.current && !voiceMutedRef.current) {
-        setVoiceStatus("listening");
+        resumeListeningSoon(0);
       }
       return;
     }
@@ -1174,10 +1264,14 @@ export function AisodWorkspace() {
     setVoiceStatus("speaking");
     setVoiceInterimText("");
 
-    const finish = () => {
+    const finish = (error?: string) => {
       if (ttsAbortRef.current !== controller) return; // superseded or interrupted
       ttsAbortRef.current = null;
       markSpeechEnded();
+      if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+      audioRef.current = null;
+      if (error) return pauseVoice(error);
       if (voiceActiveRef.current && !voiceMutedRef.current) {
         setVoiceStatus("listening");
         // Short pause lets the room's echo die out before the mic reopens
@@ -1197,15 +1291,9 @@ export function AisodWorkspace() {
         }),
       });
 
-      if ((res.status === 429 || res.status === 503) && voiceActiveRef.current && !controller.signal.aborted) {
-        setVoiceError((await res.json()).error);
-        voiceMutedRef.current = true;
-        stopRecognition();
-        setVoiceStatus("muted");
-        return;
-      }
-      if (!res.ok || !voiceActiveRef.current || controller.signal.aborted) {
-        throw new Error("TTS unavailable");
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        return finish(data?.error || "Voice playback failed. Tap retry.");
       }
 
       const blob = await res.blob();
@@ -1216,15 +1304,8 @@ export function AisodWorkspace() {
       const audio = new Audio(url);
       audioRef.current = audio;
 
-      audio.onended = () => {
-        if (audioUrlRef.current === url) {
-          URL.revokeObjectURL(url);
-          audioUrlRef.current = null;
-        }
-        audioRef.current = null;
-        finish();
-      };
-      audio.onerror = finish;
+      audio.onended = () => finish();
+      audio.onerror = () => finish("Audio couldn’t play. Tap retry.");
 
       // Mic off for recognition while we talk; the VAD handles interruptions
       stopRecognition();
@@ -1232,39 +1313,26 @@ export function AisodWorkspace() {
       speechStartedAtRef.current = nowMs();
       await audio.play();
     } catch {
-      finish();
+      finish("Audio couldn’t play. Tap retry.");
     }
   };
 
   const handleStartVoice = () => {
     setActiveNav("chat");
-    sendVoiceTurnRef.current = (spokenText: string) => {
-      handleSendMessageRef.current(spokenText, []);
-    };
     voiceActiveRef.current = true;
     voiceMutedRef.current = false;
     setVoiceActive(true);
     setVoiceError(null);
     setVoiceInterimText("");
     setVoiceStatus("listening");
-    void startVad().then(() => startSpeechRecognition());
+    startSpeechRecognition();
+    if (!voiceMutedRef.current && autoInterruptRef.current) void startVad();
   };
 
   const handleToggleVoiceMute = () => {
-    if (voiceMutedRef.current) {
-      sendVoiceTurnRef.current = (spokenText: string) => {
-        handleSendMessageRef.current(spokenText, []);
-      };
-      voiceMutedRef.current = false;
-      setVoiceStatus("listening");
-      startSpeechRecognition();
-    } else {
-      voiceMutedRef.current = true;
-      interruptSpeaking();
-      stopRecognition();
-      setVoiceStatus("muted");
-      setVoiceInterimText("");
-    }
+    if (voiceMutedRef.current) return handleStartVoice();
+    pauseVoice(null);
+    interruptSpeaking();
   };
 
   const generateAiTitle = async (
@@ -1392,21 +1460,16 @@ export function AisodWorkspace() {
         }),
       });
 
-      if ([401, 429, 503].includes(res.status)) {
+      if (!res.ok) {
         const data: { error?: string } = await res.json().catch(() => ({}));
         requestError = data.error || "Please try again shortly.";
-        if (options?.voiceMode && voiceActiveRef.current) {
-          setVoiceError(requestError);
-          voiceMutedRef.current = true;
-          stopRecognition();
-          setVoiceStatus("muted");
-        }
         throw new Error(requestError);
       }
-      if (!res.ok || !res.body) throw new Error(`Request failed (${res.status})`);
+      if (!res.body) throw new Error(`Request failed (${res.status})`);
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let completed = false;
       let spokenAccumulator = "";
       let generatedImageInTurn = false;
       let generatedImagePrompt = "";
@@ -1414,7 +1477,13 @@ export function AisodWorkspace() {
 
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          if (!completed) {
+            requestError = "The reply was interrupted. Please try again.";
+            throw new Error(requestError);
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         const events = buffer.split("\n\n");
         buffer = events.pop() ?? "";
@@ -1456,6 +1525,10 @@ export function AisodWorkspace() {
               )
             );
 
+          if (evt.type === "error") {
+            requestError = evt.error || "Aisod couldn’t finish this reply. Please retry.";
+            throw new Error(requestError);
+          }
           if (evt.type === "tool_start" && evt.name) {
             const name = evt.name;
             if (name !== "generate_image" && name !== "edit_image") {
@@ -1705,6 +1778,7 @@ export function AisodWorkspace() {
               )
             );
           } else if (evt.type === "done") {
+            completed = true;
             notifyIfHidden(threadId, imageError ? "The image request failed. Open the chat for details." : spokenAccumulator);
             setThreads((prev) =>
               prev.map((t) =>
@@ -1742,7 +1816,10 @@ export function AisodWorkspace() {
       }
     } catch (err) {
       const aborted = err instanceof DOMException && err.name === "AbortError";
-      if (!aborted && !requestError && canFinishInBackground && turn.hidden) {
+      if (options?.voiceMode && voiceActiveRef.current && !controller.signal.aborted) {
+        pauseVoice(requestError || "The connection dropped. Tap retry.");
+      }
+      if (!controller.signal.aborted && !requestError && canFinishInBackground && turn.hidden) {
         // The phone suspended the app mid-reply; the server is finishing it in the background.
         void recoverFromCloud(threadId, assistantMsgId);
         return;
@@ -1804,7 +1881,7 @@ export function AisodWorkspace() {
                         content:
                           m.imageGeneration
                             ? m.content
-                            : m.content || requestError ||
+                            : [m.content, requestError].filter(Boolean).join("\n\n") ||
                               (aborted
                                 ? "Generation stopped. Send another prompt whenever you're ready."
                                 : "Something went wrong reaching Aisod. Check your connection and try again."),
@@ -2246,7 +2323,9 @@ export function AisodWorkspace() {
     const target = threads[idx];
     const wasActive = activeThreadId === id;
     setThreads((prev) => prev.filter((t) => t.id !== id));
+    drafts.current.delete(id);
     if (wasActive) {
+      if (voiceActive) stopVoiceSession();
       setActiveThreadId(null);
       setOpenDocumentId(null);
     }
@@ -2533,6 +2612,7 @@ export function AisodWorkspace() {
 
   return (
     <div className="workspace safe-screen flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <LatestHandler fn={stopVoiceSession} targetRef={stopVoiceRef} />
       <LatestHandler fn={handleSendMessage} targetRef={handleSendMessageRef} />
       {/* Left Navigation Sidebar */}
       <Sidebar
@@ -2555,6 +2635,7 @@ export function AisodWorkspace() {
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSettings={() => {
           setMobileSidebarOpen(false);
+          if (voiceActive) stopVoiceSession();
           setSettingsOpen(true);
         }}
         user={user}
@@ -2766,6 +2847,9 @@ export function AisodWorkspace() {
             />
           ) : (
             <ChatArea
+              key={activeThreadId ?? `new-${newChatKey}`}
+              draftKey={isPrivateView ? null : activeThreadId}
+              drafts={drafts}
               messages={activeThread?.messages ?? []}
               modelId={modelId}
               reasoningEffort={reasoningEffort}
@@ -2899,6 +2983,7 @@ export function AisodWorkspace() {
               .flatMap((t) => collectThreadImagePaths(uid, t));
             if (allPaths.length > 0) void deleteStorageFiles(allPaths);
           }
+          drafts.current.clear();
           setThreads([]);
           setActiveProjectId(null);
           setActiveThreadId(null);
@@ -2906,6 +2991,7 @@ export function AisodWorkspace() {
         }}
         onSignOut={async () => {
           stopVoiceSession();
+          drafts.current.clear();
           setSettingsOpen(false);
           commitPendingDelete();
           discardPrivateThreads();

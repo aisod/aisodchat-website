@@ -556,8 +556,8 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User
         if (!upstream.ok || !upstream.body) {
           await reportFailure("venice", "chat", undefined, upstream.status);
           send({
-            type: "delta",
-            text: "Sorry, the model is unavailable right now. Please try again.",
+            type: "error",
+            error: "The model is unavailable right now. Please try again.",
           });
           return null;
         }
@@ -583,8 +583,8 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User
 
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
+          if (done && !sseBuffer.trim()) break;
+          sseBuffer += done ? decoder.decode() + "\n" : decoder.decode(value, { stream: true });
 
           const lines = sseBuffer.split("\n");
           sseBuffer = lines.pop() ?? "";
@@ -723,6 +723,9 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User
             send({ type: "delta", text: sep() + leadingTextBuffer });
           }
         }
+        if (!calls.length && !roundTextStarted) {
+          send({ type: "error", error: "The model returned an empty reply. Please try again." });
+        }
         return calls;
       };
 
@@ -808,7 +811,7 @@ function streamVeniceWithTools(body: ChatRequestBody, apiKey: string, user: User
         await finish();
       } catch (err) {
         await reportFailure("venice", "stream", err);
-        send({ type: "delta", text: "The connection dropped. Please try again." });
+        send({ type: "error", error: "The connection dropped. Please try again." });
         await finish();
       }
     },

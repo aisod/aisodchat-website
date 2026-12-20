@@ -16,7 +16,7 @@ registerHooks({
 
 Object.assign(process.env, {
   NODE_ENV: "test", SUPABASE_URL: "https://db.test", SUPABASE_SECRET_KEY: "fake",
-  VENICE_API_KEY: "fake", STRIPE_SECRET_KEY: "fake", STRIPE_PRO_PRICE_ID: "price_pro",
+  VENICE_API_KEY: "fake", RESEND_API_KEY: "fake", STRIPE_SECRET_KEY: "fake", STRIPE_PRO_PRICE_ID: "price_pro",
   NEXT_PUBLIC_APP_URL: "https://app.test", SENTRY_DSN: "",
 });
 
@@ -28,6 +28,7 @@ const auditRows = [];
 const deletedStoragePaths = [];
 const calls = [];
 let reserve = 1;
+let denyReset = false;
 let subscriptions = [];
 let imageTool = false;
 let toolShouldBlock = true;
@@ -38,13 +39,18 @@ const black = await pixel(0).webp({ lossless: true }).toBuffer();
 const dark = await pixel(2).webp({ lossless: true }).toBuffer();
 const edited = await pixel(130).png().toBuffer();
 let imageResponse;
+let chatResponse;
 globalThis.fetch = async (input, init) => {
   const req = new Request(input, init);
   const { hostname, pathname } = new URL(req.url);
   const raw = await req.text();
   const body = raw.startsWith("{") && hostname !== "errors.test" ? JSON.parse(raw) : raw;
   calls.push({ hostname, pathname, method: req.method, body, headers: req.headers });
+  if (hostname === "api.resend.com") return Response.json({ id: "email" });
   if (hostname === "db.test") {
+    if (pathname === "/auth/v1/admin/generate_link") {
+      return Response.json({ ...account, hashed_token: "fixture", verification_type: "magiclink" });
+    }
     if (pathname === "/auth/v1/user") return Response.json(activeAccount);
     if (pathname === "/auth/v1/admin/users" && req.method === "GET") {
       return Response.json({ users: [account, otherAccount] });
@@ -62,6 +68,7 @@ globalThis.fetch = async (input, init) => {
     }
     if (pathname === "/rest/v1/rpc/take_ai_usage") return Response.json(reserve);
     if (pathname === "/rest/v1/ai_usage") {
+      if (req.method === "DELETE" && denyReset) return Response.json({ message: "Denied" }, { status: 403 });
       if (req.method === "DELETE") return new Response(null, { status: 204 });
       return Response.json([{ user_id: account.id, day: new Date().toISOString().slice(0, 10), metric: "voice", used: 2 }]);
     }
@@ -101,10 +108,14 @@ globalThis.fetch = async (input, init) => {
     if (pathname === "/v1/billing_portal/sessions") return Response.json({ url: "https://billing.stripe.com/test" });
   }
   if (hostname === "api.venice.ai") {
+    if (pathname.endsWith("/audio/speech")) {
+      return new Response("mock-mp3", { headers: { "content-type": "audio/mpeg" } });
+    }
     if (pathname.includes("/image/") && imageResponse) return imageResponse();
     if (pathname.endsWith("/image/generate")) return Response.json({ images: Array(body.variants).fill(dark.toString("base64")) });
     if (pathname.endsWith("/image/edit")) return new Response(edited, { headers: { "content-type": "image/png" } });
     if (pathname.endsWith("/chat/completions")) {
+      if (chatResponse) return chatResponse();
       if (imageTool) {
         if (toolShouldBlock) reserve = -1;
         const delta = { tool_calls: [{ index: 0, function: { name: "generate_image", arguments: '{"prompt":"red apple"}' } }] };
@@ -138,6 +149,52 @@ test("no paid API accepts unauthenticated requests", async () => {
   }
   assert.equal((await billing.GET(new Request("https://app.test"))).status, 401);
   assert.equal(calls.length, 0);
+});
+
+test("email sign-in checks the cookie, rejects wrong codes and consumes a correct code once", async () => {
+  const { NextRequest } = await import("next/server.js");
+  const send = await import("../app/api/auth/otp/send/route.ts");
+  const verify = await import("../app/api/auth/otp/verify/route.ts");
+  const email = "login@example.com";
+  const sendCode = () => send.POST(new NextRequest(request({ email })));
+  const response = await sendCode();
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get("set-cookie").split(";")[0];
+  const code = calls.findLast(c => c.hostname === "api.resend.com").body.subject.match(/\d{6}/)[0];
+  assert.equal((await sendCode()).status, 429);
+  const attempt = (digits, challenge = cookie) => verify.POST(new NextRequest("https://app.test", {
+    method: "POST", headers: { cookie: challenge }, body: JSON.stringify({ email, code: digits }),
+  }));
+  assert.equal((await attempt(code, "")).status, 400);
+  assert.equal((await attempt(code === "111111" ? "222222" : "111111")).status, 400);
+  assert.equal((await (await attempt(code)).json()).tokenHash, "fixture");
+  assert.equal((await attempt(code)).status, 400);
+});
+
+test("voice output validates input before billing and sends readable text to the selected voice", async () => {
+  calls.length = 0;
+  assert.equal((await tts.POST(request({ text: 42 }))).status, 400);
+  assert.ok(!calls.some(c => c.pathname.endsWith("take_ai_usage")));
+  const res = await tts.POST(request({ text: "**Hello**, [Alex](https://example.com)", preset: "echo", speed: 9 }));
+  assert.equal(res.headers.get("content-type"), "audio/mpeg");
+  assert.equal(await res.text(), "mock-mp3");
+  assert.equal(charge().p_metric, "voice");
+  const { input, voice, speed } = calls.at(-1).body;
+  assert.deepEqual({ input, voice, speed }, { input: "Hello, Alex", voice: "eve", speed: 1.3 });
+});
+
+test("chat accepts a final event without newline and reports empty streams as errors", async () => {
+  const reply = async () => (await chat.POST(request({ prompt: "hello", voiceMode: true }))).text();
+  try {
+    chatResponse = () => new Response('data: {"choices":[{"delta":{"content":"hi"}}]}');
+    assert.match(await reply(), /"type":"delta","text":"hi"/);
+    chatResponse = () => new Response("data: [DONE]\n\n");
+    const empty = await reply();
+    assert.match(empty, /"type":"error"/);
+    assert.doesNotMatch(empty, /"type":"delta"/);
+  } finally {
+    chatResponse = undefined;
+  }
 });
 
 test("four variants cost four, edits cost one, client-supplied Pro is ignored", async () => {
@@ -655,13 +712,16 @@ test("admin user actions enforce comp Pro, instant suspension, force sign-out, q
     )).status,
     200
   );
-  assert.equal(
-    (await adminUserAction.POST(
-      nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "reset_quota" } }),
-      { params: Promise.resolve({ id: otherAccount.id }) }
-    )).status,
-    200
+  const reset = () => adminUserAction.POST(
+    nextReq(`https://app.test/api/admin/users/${otherAccount.id}`, { method: "POST", body: { action: "reset_quota" } }),
+    { params: Promise.resolve({ id: otherAccount.id }) }
   );
+  denyReset = true;
+  const previousAudits = auditRows.length;
+  assert.equal((await reset()).status, 500);
+  assert.equal(auditRows.length, previousAudits);
+  denyReset = false;
+  assert.equal((await reset()).status, 200);
 
   // Revoke public share link
   assert.equal(

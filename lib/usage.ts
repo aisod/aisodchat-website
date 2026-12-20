@@ -30,10 +30,12 @@ export function readAllLocalUsage(): Map<string, Usage> {
 }
 
 export async function resetUserUsage(uid: string): Promise<void> {
-  const key = `${utcDay()}:${uid}`;
-  dev.aisodCounters?.delete(key);
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SECRET_KEY) return;
-  await supabaseAdmin().from("ai_usage").delete().eq("user_id", uid).eq("day", utcDay());
+  if (preview) {
+    dev.aisodCounters?.delete(`${utcDay()}:${uid}`);
+    return;
+  }
+  const { error } = await supabaseAdmin().from("ai_usage").delete().eq("user_id", uid).eq("day", utcDay());
+  if (error) throw new Error("Could not reset usage");
 }
 
 export async function readUsage(uid: string): Promise<Usage> {

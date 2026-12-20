@@ -45,7 +45,14 @@ import {
 import { runCodeSnippet } from "@/lib/aisod-engine";
 import { exportDocument } from "@/lib/doc-format";
 
+export interface ChatDraft {
+  input: string;
+  attachments: AttachmentItem[];
+}
+
 interface ChatAreaProps {
+  draftKey: string | null;
+  drafts: React.RefObject<Map<string, ChatDraft>>;
   messages: ChatMessage[];
   modelId: ModelId;
   reasoningEffort: ReasoningEffort;
@@ -95,24 +102,26 @@ const QUICK_ACTIONS = [
   {
     id: "write",
     label: "Write or edit",
-    prompt: "Draft a clean product specification document for my project.",
+    prompt: "Help me write ",
     icon: "edit" as const,
   },
   {
     id: "code",
     label: "Build & run code",
-    prompt: "Write a clean TypeScript utility with a self-contained test run.",
+    prompt: "Write and test code that ",
     icon: "code" as const,
   },
   {
     id: "research",
     label: "Deep research",
-    prompt: "Compare architecture tradeoffs and give me a clear recommendation.",
+    prompt: "Research this topic using current sources and cite them: ",
     icon: "spark" as const,
   },
 ];
 
 export function ChatArea({
+  draftKey,
+  drafts,
   messages,
   modelId,
   reasoningEffort,
@@ -151,9 +160,15 @@ export function ChatArea({
   onBranchFrom,
   onFeedback,
 }: ChatAreaProps) {
-  const [input, setInput] = useState("");
+  const [draft] = useState(() => draftKey ? drafts.current.get(draftKey) : undefined);
+  const [input, setInput] = useState(draft?.input ?? "");
   const [dictating, setDictating] = useState(false);
-  const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [attachments, setAttachments] = useState<AttachmentItem[]>(draft?.attachments ?? []);
+  useEffect(() => {
+    if (!draftKey) return;
+    if (input || attachments.length) drafts.current.set(draftKey, { input, attachments });
+    else drafts.current.delete(draftKey);
+  }, [attachments, draftKey, drafts, input]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [runResults, setRunResults] = useState<Record<string, CodeRunResult>>({});
@@ -167,13 +182,31 @@ export function ChatArea({
   const isUncensored = modelId === "aisod-3a-uncensored";
   const modelMeta = AISOD_MODELS[modelId];
 
-  const lastMessageLength = messages[messages.length - 1]?.content?.length ?? 0;
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  const [showLatest, setShowLatest] = useState(false);
+  const firstMessageId = messages[0]?.id;
 
-  const lastImageStatus = messages[messages.length - 1]?.imageGeneration?.status;
-
+  // Follow content as it grows, including images and expanded tool results.
+  // Leave the viewport alone when the reader scrolls back through the chat.
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, lastMessageLength, lastImageStatus]);
+    const viewport = viewportRef.current;
+    const content = scrollEndRef.current?.parentElement;
+    if (!viewport || !content) return;
+    followLatest.current = true;
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) viewport.scrollTop = viewport.scrollHeight;
+    });
+    observer.observe(viewport);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [firstMessageId]);
+
+  const jumpToLatest = () => {
+    followLatest.current = true;
+    setShowLatest(false);
+    scrollEndRef.current?.scrollIntoView({ block: "end" });
+  };
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -226,6 +259,7 @@ export function ChatArea({
   const handleSubmit = (overridePrompt?: string) => {
     const text = (overridePrompt ?? input).trim();
     if (!text && attachments.length === 0) return;
+    jumpToLatest();
     onSendMessage(text || `Analyze attached file: ${attachments[0]?.name}`, attachments);
     setInput("");
     setAttachments([]);
@@ -240,8 +274,8 @@ export function ChatArea({
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
   };
 
-  const handleRunCode = (key: string, code: string, lang: string) => {
-    const res = runCodeSnippet(code, lang);
+  const handleRunCode = async (key: string, code: string, lang: string) => {
+    const res = await runCodeSnippet(code, lang);
     setRunResults((prev) => ({ ...prev, [key]: res }));
   };
 
@@ -318,6 +352,11 @@ export function ChatArea({
       {/* Claude-style Inline Voice Bar (when voice is active) OR Standard Composer */}
       {voiceActive ? (
         <div className="relative">
+          {voiceError && (
+            <p role="alert" className="relative z-10 mx-auto mb-2 px-4 py-2 text-center text-sm text-red-700 bg-red-50 rounded-2xl">
+              {voiceError}
+            </p>
+          )}
           {/* Subtle breathing cyan-to-cobalt glow rising behind the voice bar */}
           <div
             className={`pointer-events-none absolute -top-28 left-1/2 -translate-x-1/2 w-full max-w-[420px] h-[160px] rounded-full blur-[64px] transition-opacity duration-500 ${
@@ -348,7 +387,8 @@ export function ChatArea({
               voiceStatus === "speaking" ? "cursor-pointer" : ""
             }`}
           >
-            <div className="flex items-center gap-3 min-w-0 flex-1">
+            <button type="button" disabled={voiceStatus !== "speaking" && voiceStatus !== "thinking"}
+              className="flex items-center gap-3 min-w-0 flex-1 enabled:cursor-pointer text-left">
               {/* Small breathing glowing cyan-cobalt orb dot */}
               <span className="relative flex h-3 w-3 shrink-0">
                 {voiceStatus !== "muted" && (
@@ -363,20 +403,20 @@ export function ChatArea({
                 />
               </span>
 
-              <span className="text-[14px] text-[var(--ink-secondary)] truncate">
+              <span role="status" className="text-[14px] text-[var(--ink-secondary)] truncate">
                 {voiceError
-                  ? voiceError
+                  ? "Voice paused"
                   : voiceInterimText
                   ? voiceInterimText
                   : voiceStatus === "speaking"
-                  ? "Aisod is speaking — speak or tap to interrupt"
+                  ? "Speaking · Tap to interrupt"
                   : voiceStatus === "thinking"
-                  ? "Thinking..."
+                  ? "Thinking · Tap to interrupt"
                   : voiceStatus === "muted"
                   ? "Microphone muted"
                   : "Listening..."}
               </span>
-            </div>
+            </button>
 
             <div
               className="flex items-center gap-2 shrink-0"
@@ -385,14 +425,14 @@ export function ChatArea({
               <button
                 type="button"
                 onClick={onToggleVoiceMute}
-                title={voiceStatus === "muted" ? "Unmute microphone" : "Mute microphone"}
+                title={voiceError ? "Retry voice" : voiceStatus === "muted" ? "Unmute microphone" : "Mute microphone"}
                 className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                   voiceStatus === "muted"
                     ? "bg-red-50 text-red-500"
                     : "hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
-                {voiceStatus === "muted" ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
+                {voiceError ? <RefreshIcon size={16} /> : voiceStatus === "muted" ? <MicOffIcon size={16} /> : <MicIcon size={16} />}
               </button>
 
               <button
@@ -663,6 +703,7 @@ export function ChatArea({
 
           {composerElement(true)}
 
+          {!voiceActive && !dictating && !imageMode && !hasDraft && (
           <div className="quick-actions mt-5 grid grid-cols-2 sm:flex sm:flex-wrap justify-center gap-2 w-full max-w-[360px] sm:max-w-full">
             {QUICK_ACTIONS.map((item) => (
               <button
@@ -671,10 +712,11 @@ export function ChatArea({
                 onClick={() => {
                   if (item.id === "image") {
                     if (!imageMode) onToggleImageMode();
-                    textareaRef.current?.focus();
                   } else {
-                    handleSubmit(item.prompt);
+                    if (item.id === "research" && !webEnabled) onToggleWeb();
+                    setInput(item.prompt);
                   }
+                  textareaRef.current?.focus();
                 }}
                 className="min-h-11 sm:min-h-10 px-1.5 sm:px-4 justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] flex items-center gap-1.5 text-[clamp(12px,3.4vw,13.5px)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
               >
@@ -695,6 +737,7 @@ export function ChatArea({
               </button>
             ))}
           </div>
+          )}
         </div>
         <p className="relative pt-5 pb-4 shrink-0 text-center text-[11.5px] text-[var(--ink-faint)]">
           AisodChat can make mistakes. Check important info.
@@ -706,7 +749,15 @@ export function ChatArea({
   // Active Chat Conversation View (Screen 4 & Left Pane of Screen 5)
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-6 wrap-anywhere">
+      <div
+        ref={viewportRef}
+        onScroll={({ currentTarget: el }) => {
+          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          followLatest.current = nearBottom;
+          setShowLatest(!nearBottom);
+        }}
+        className="flex-1 overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-6 wrap-anywhere"
+      >
         <div
           className={`mx-auto space-y-7 ${
             compactMode ? "max-w-full" : "max-w-[760px]"
@@ -752,19 +803,11 @@ export function ChatArea({
             // Collapsed by default like Claude's clean inline thinking line; user clicks to inspect
             const isThinkingOpen = expandedThinking[msg.id] ?? false;
 
-            const latestStep =
-              msg.thinkingSteps && msg.thinkingSteps.length > 0
-                ? msg.thinkingSteps[msg.thinkingSteps.length - 1]
-                : null;
             const thinkingHeadline = msg.isThinking
-              ? latestStep
-                ? latestStep.length > 64
-                  ? latestStep.slice(0, 64).trimEnd() + "…"
-                  : latestStep
-                : "Thinking through your request"
-              : latestStep && latestStep.length <= 56
-              ? `${latestStep} · ${msg.thinkingDuration ?? 1.2}s`
-              : `Thought for ${msg.thinkingDuration ?? 1.2}s`;
+              ? "Thinking…"
+              : msg.thinkingDuration
+              ? `Thought for ${msg.thinkingDuration}s`
+              : "Reasoning";
 
             return (
               <div
@@ -1089,6 +1132,14 @@ export function ChatArea({
         </div>
       </div>
 
+      <div className="relative">
+        {showLatest && (
+          <button type="button" onClick={jumpToLatest} title="Jump to latest"
+            className="absolute z-10 bottom-3 left-1/2 -translate-x-1/2 size-10 grid place-items-center rounded-full bg-white border border-[var(--border-hairline)] text-[var(--ink-secondary)] shadow-md hover:text-[#0066FF] cursor-pointer">
+            <ArrowUpIcon className="rotate-180" size={18} />
+          </button>
+        )}
+      </div>
       {/* Bottom Sticky Composer */}
       <div className="conversation-footer shrink-0 px-3 sm:px-6 pt-2 pb-2.5 sm:pb-4 bg-[var(--bg-canvas)]">
         {composerElement(false)}

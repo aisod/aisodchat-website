@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { CheckIcon, CopyIcon, PlayIcon } from "./Icons";
+import { canRunSnippet } from "@/lib/aisod-engine";
 import type { CodeRunResult } from "@/lib/types";
 
 export interface RichMessageContentProps {
@@ -104,7 +105,7 @@ export function RichMessageContent({
                       type="button"
                       onClick={() =>
                         onOpenCodeInCanvas(
-                          `Snippet.${seg.language === "typescript" ? "ts" : "js"}`,
+                          `Snippet.${seg.language === "typescript" ? "ts" : seg.language === "javascript" ? "js" : seg.language}`,
                           seg.code,
                           seg.language
                         )
@@ -114,7 +115,7 @@ export function RichMessageContent({
                       Canvas
                     </button>
                   )}
-                  {onRunCode && (
+                  {onRunCode && canRunSnippet(seg.language) && (
                     <button
                       type="button"
                       onClick={() => onRunCode(codeKey, seg.code, seg.language)}

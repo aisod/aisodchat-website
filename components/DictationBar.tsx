@@ -78,10 +78,11 @@ export function DictationBar({ lang = "en-US", onCancel, onDone, onSend }: Dicta
         setInterimText(interimRef.current);
       };
       rec.onerror = (e) => {
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-          setError("Allow microphone access to transcribe.");
-          activeRef.current = false;
-        }
+        if (!activeRef.current || recRef.current !== rec || e.error === "no-speech") return;
+        activeRef.current = false;
+        setError(e.error === "not-allowed" || e.error === "service-not-allowed"
+          ? "Allow microphone access to transcribe."
+          : "Dictation stopped. Check your mic and connection.");
       };
       rec.onend = () => {
         // Chrome stops after a pause; keep going until the user ends it
@@ -93,7 +94,8 @@ export function DictationBar({ lang = "en-US", onCancel, onDone, onSend }: Dicta
       try {
         rec.start();
       } catch {
-        // ignore double start
+        activeRef.current = false;
+        setError("Couldn’t start dictation.");
       }
     };
     start();
@@ -112,6 +114,7 @@ export function DictationBar({ lang = "en-US", onCancel, onDone, onSend }: Dicta
 
   // Live scrolling waveform from the (noise-suppressed) mic
   useEffect(() => {
+    if (error) return;
     let stream: MediaStream | null = null;
     let ctx: AudioContext | null = null;
     let timer: number | null = null;
@@ -150,7 +153,7 @@ export function DictationBar({ lang = "en-US", onCancel, onDone, onSend }: Dicta
       stream?.getTracks().forEach((t) => t.stop());
       ctx?.close().catch(() => {});
     };
-  }, []);
+  }, [error]);
 
   useEffect(() => {
     textBoxRef.current?.scrollTo({ top: textBoxRef.current.scrollHeight });

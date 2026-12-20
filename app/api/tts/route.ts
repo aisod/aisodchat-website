@@ -40,13 +40,16 @@ export async function POST(req: NextRequest) {
   const apiKey = process.env.VENICE_API_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json(
-      { error: "Missing VENICE_API_KEY in .env" },
+      { error: "Voice playback is temporarily unavailable." },
       { status: 500 }
     );
   }
 
-  const body = (await req.json()) as TtsRequestBody;
-  const cleaned = cleanForHumanSpeech(body.text || "");
+  const body = (await req.json().catch(() => null)) as TtsRequestBody | null;
+  if (!body || typeof body.text !== "string") {
+    return NextResponse.json({ error: "Text is required." }, { status: 400 });
+  }
+  const cleaned = cleanForHumanSpeech(body.text);
   if (!cleaned) {
     return NextResponse.json({ error: "Empty text" }, { status: 400 });
   }
@@ -54,12 +57,15 @@ export async function POST(req: NextRequest) {
   const blocked = await checkUsage(account, "voice");
   if (blocked) return blocked;
 
-  const voice = PRESET_TO_VOICE[body.preset ?? "nova"] ?? "ara";
-  const speed = Math.min(1.3, Math.max(0.8, Number(body.speed ?? 1.0)));
+  const voice = body.preset && Object.hasOwn(PRESET_TO_VOICE, body.preset)
+    ? PRESET_TO_VOICE[body.preset] : "ara";
+  const speed = typeof body.speed === "number" && Number.isFinite(body.speed)
+    ? Math.min(1.3, Math.max(0.8, body.speed)) : 1;
 
   try {
     const upstream = await fetch(VENICE_TTS_URL, {
       method: "POST",
+      signal: AbortSignal.any([req.signal, AbortSignal.timeout(30000)]),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
@@ -82,6 +88,9 @@ export async function POST(req: NextRequest) {
     }
 
     const audioBuffer = await upstream.arrayBuffer();
+    if (!audioBuffer.byteLength || upstream.headers.get("content-type")?.includes("json")) {
+      throw new Error("Missing speech audio");
+    }
     return new Response(audioBuffer, {
       status: 200,
       headers: {
@@ -90,7 +99,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
-    await reportFailure("venice", "tts", err);
+    if (!req.signal.aborted) await reportFailure("venice", "tts", err);
     return NextResponse.json({ error: "Voice playback failed." }, { status: 502 });
   }
 }

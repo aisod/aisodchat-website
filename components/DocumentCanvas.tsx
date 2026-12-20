@@ -12,7 +12,7 @@ import {
   PlayIcon,
 } from "./Icons";
 import type { CodeRunResult, DocumentItem } from "@/lib/types";
-import { runCodeSnippet } from "@/lib/aisod-engine";
+import { canRunSnippet, runCodeSnippet } from "@/lib/aisod-engine";
 import {
   exportDocument,
   htmlToMarkdown,
@@ -351,11 +351,11 @@ export function DocumentCanvas({
         </div>
 
         <div className="flex items-center gap-1 @lg:gap-2 shrink-0">
-          {isCode && (
+          {isCode && canRunSnippet(doc.language || "") && (
             <button
               type="button"
               title="Run code"
-              onClick={() => setRunResult(runCodeSnippet(codeDraft, doc.language || "typescript"))}
+              onClick={async () => setRunResult(await runCodeSnippet(codeDraft, doc.language || ""))}
               className="size-9 justify-center @lg:h-8 @lg:w-auto @lg:px-3 rounded-lg bg-[#0066FF] hover:bg-[#0055DD] text-white text-[12.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <PlayIcon size={11} />

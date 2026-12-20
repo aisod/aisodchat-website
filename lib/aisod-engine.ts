@@ -32,64 +32,71 @@ export const INITIAL_DOCUMENTS: DocumentItem[] = [];
 
 export const INITIAL_THREADS: ChatThread[] = [];
 
-/**
- * Lightweight, safe browser sandbox runner for JS/TS code blocks inside AisodChat.
- * Strips common TypeScript type annotations so TypeScript snippets execute cleanly.
- */
-export function runCodeSnippet(code: string, language: string): CodeRunResult {
+export function canRunSnippet(language: string) {
+  return ["javascript", "js", "ts", "typescript"].includes(language.toLowerCase());
+}
+
+// The frame has an opaque origin, no storage access and no network permissions.
+// Only the disposable worker executes the snippet. Its input never becomes HTML.
+const runnerFrame = `<!doctype html>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:">
+<script>
+addEventListener("message", ({ data, ports }) => {
+  const port = ports[0];
+  const worker = new Worker(URL.createObjectURL(new Blob([data], { type: "text/javascript" })));
+  worker.onerror = event => {
+    event.preventDefault();
+    port.postMessage({ error: event.message || "Execution failed" });
+  };
+  worker.onmessage = event => port.postMessage(event.data);
+}, { once: true });
+</script>`;
+
+export async function runCodeSnippet(code: string, language: string): Promise<CodeRunResult> {
   const start = performance.now();
-  const logs: string[] = [];
-
-  const lang = language.toLowerCase();
-  if (!["typescript", "ts", "javascript", "js"].includes(lang)) {
-    return {
-      success: true,
-      durationMs: Math.max(12, Math.round(performance.now() - start)),
-      summary: `Syntax validated (${language}) · Ready to copy or export`,
-      logs: [`Validated ${code.split("\n").length} lines of ${language}`],
-    };
+  if (!canRunSnippet(language)) {
+    return { success: false, durationMs: 0, summary: "Run supports JavaScript and basic TypeScript.", logs: [] };
   }
-
-  try {
-    const transpiled = stripBasicTypeScript(code);
-    const mockConsole = {
-      log: (...args: unknown[]) => {
-        logs.push(
-          args
-            .map((a) =>
-              typeof a === "object" && a !== null ? JSON.stringify(a) : String(a)
-            )
-            .join(" ")
-        );
-      },
-      warn: (...args: unknown[]) => logs.push("WARN: " + args.map(String).join(" ")),
-      error: (...args: unknown[]) => logs.push("ERR: " + args.map(String).join(" ")),
-    };
-
-    const fn = new Function("console", `"use strict";\n${transpiled}`);
-    const returned = fn(mockConsole);
-    if (returned !== undefined && logs.length === 0) {
-      logs.push(String(returned));
+  const source = /^ts$|^typescript$/i.test(language) ? stripBasicTypeScript(code) : code;
+  const script = `
+    "use strict";
+    const logs = [];
+    function log(...args) {
+      if (logs.length < 100) logs.push(args.map(a =>
+        typeof a === "object" ? JSON.stringify(a) : String(a)
+      ).join(" ").slice(0, 2000));
     }
+    (async function(console) {
+      ${source}
+    })({ log, warn: log, error: log }).then(value => {
+      if (value !== undefined && !logs.length) log(value);
+      postMessage({ logs });
+    }, error => postMessage({ error: String(error), logs }));
+  `;
 
-    const durationMs = Math.max(1, Math.round(performance.now() - start));
-    const lastLine = logs[logs.length - 1] ?? "Completed with no stdout";
-    return {
-      success: true,
-      durationMs,
-      summary: `Executed in ${durationMs}ms · ${lastLine}`,
-      logs,
+  return new Promise((resolve) => {
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.sandbox.add("allow-scripts");
+    const channel = new MessageChannel();
+    const timeout = window.setTimeout(() => finish("Execution stopped after 3 seconds."), 3000);
+    function finish(error: string, logs: string[] = []) {
+      clearTimeout(timeout);
+      channel.port1.close();
+      frame.remove();
+      const durationMs = Math.round(performance.now() - start);
+      const summary = error || `Executed in ${durationMs}ms · ${logs.at(-1) ?? "No output"}`;
+      resolve({ success: !error, durationMs, summary, logs: error ? [...logs, error] : logs });
+    }
+    channel.port1.onmessage = ({ data }) => {
+      const logs = Array.isArray(data?.logs)
+        ? data.logs.slice(0, 100).filter((line: unknown) => typeof line === "string") : [];
+      finish(typeof data?.error === "string" ? data.error : "", logs);
     };
-  } catch (err) {
-    const durationMs = Math.max(1, Math.round(performance.now() - start));
-    const message = err instanceof Error ? err.message : String(err);
-    return {
-      success: false,
-      durationMs,
-      summary: `Execution error (${durationMs}ms): ${message}`,
-      logs: [...logs, `Error: ${message}`],
-    };
-  }
+    frame.onload = () => frame.contentWindow?.postMessage(script, "*", [channel.port2]);
+    frame.srcdoc = runnerFrame;
+    document.body.appendChild(frame);
+  });
 }
 
 function stripBasicTypeScript(src: string): string {
