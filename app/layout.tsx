@@ -17,7 +17,7 @@ export const metadata: Metadata = {
   description:
     "Think deeper. Build faster. AI workspace powered by the Aisod 3A model family.",
   icons: {
-    icon: "/aisod-logo.jpg",
+    icon: { url: "/icon.svg", type: "image/svg+xml", sizes: "any" },
     apple: "/apple-touch-icon.png",
   },
   // Lets iPhone users "Add to Home Screen" as a full-screen app (needed for iOS push)
